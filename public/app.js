@@ -181,7 +181,10 @@ document.addEventListener("DOMContentLoaded", () => {
   bindInputDraftProtection();
   refreshSignupStatus().catch(() => {});
   if (handleSignupEmailLink() || handlePasswordResetTokenFromUrl()) return;
-  loadState().catch((error) => showLogin(error.status === 401 ? "" : error.message));
+  loadState().catch((error) => {
+    const signedOut = error.status === 401;
+    showLogin(signedOut ? "" : error.message, { automaticPasskey: signedOut });
+  });
 });
 
 function cacheElements() {
@@ -1711,7 +1714,7 @@ function showLogin(message = "", options = {}) {
   els.appView.classList.add("hidden");
   els.loginError.textContent = globalThis.ConnectifiGoogleLogin?.error() || message;
   setConnection("Signed out");
-  void window.ConnectifiPasskeys?.offerLogin({ automatic: options.automaticPasskey !== false });
+  void window.ConnectifiPasskeys?.offerLogin({ automatic: options.automaticPasskey === true });
   if (!options.keepPasswordReset) setTimeout(() => els.loginUsername.focus(), 0);
 }
 

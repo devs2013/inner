@@ -26,8 +26,8 @@ function setup({ available=true, supported=true, platform=false, remembered=fals
   vm.runInContext(manager+action+manual,context);
   return {context,elements,calls,gets,timers,state,document,submit,login,els};
 }
-test('autofill starts one conditional discoverable-credential request without blocking passwords',async()=>{
-  const f=setup();const task=f.context.offerLogin({automatic:false});f.context.startAutofill();await tick();
+test('a fresh browser starts one conditional passkey request without blocking passwords',async()=>{
+  const f=setup();const task=f.context.offerLogin();f.context.startAutofill();await tick();
   assert.equal(f.gets.length,1);assert.equal(f.gets[0].options.mediation,'conditional');assert.equal(f.gets[0].options.publicKey.allowCredentials.length,0);
   assert.equal(f.gets[0].options.publicKey.userVerification,'required');assert.equal(f.submit.disabled,false);assert.equal(f.login.disabled,false);
   assert.equal(f.timers[0].ms,240000);
@@ -74,13 +74,14 @@ test('the explicit passkey button cannot race an active password submission',asy
 });
 
 test('the device prompt waits for confirmed sign-out on a browser with a remembered passkey',async()=>{
-  const f=setup({platform:true,remembered:true});
+  const f=setup({platform:false,remembered:true});
   await f.context.startAutofill();
   assert.equal(f.gets.length,0);
   f.context.offerLogin();await tick();
   assert.equal(f.gets.length,1);
   assert.equal(f.gets[0].options.mediation,'optional');
-  assert.equal(f.gets[0].options.publicKey.hints[0],'client-device');
+  assert.equal(f.gets[0].options.publicKey.allowCredentials.length,0);
+  assert.equal(f.gets[0].options.publicKey.hints,undefined);
   assert.equal(f.gets[0].options.publicKey.userVerification,'required');
   f.gets[0].resolve({id:'device-passkey'});await tick();
   assert.equal(f.state.loggedIn,true);assert.equal(f.calls.filter(call=>call.route.endsWith('/verify')).length,1);
@@ -103,7 +104,8 @@ test('explicit logout suppresses an automatic prompt, while keeping quiet autofi
 });
 
 test('password submission cancels the automatic prompt before posting a password',async()=>{
-  const f=setup({platform:true});f.context.offerLogin();await tick();
+  const f=setup({remembered:true});f.context.offerLogin();await tick();
+  assert.equal(f.gets[0].options.mediation,'optional');
   assert.equal(await f.context.beginPasswordLogin(),true);assert.equal(f.gets[0].options.signal.aborted,true);
   f.context.endPasswordLogin();await tick();assert.equal(f.gets[1].options.mediation,'conditional');await f.context.stopAutofill();
 });

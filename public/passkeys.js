@@ -81,15 +81,9 @@
     const task = (async () => {
       let completing = false;
       try {
-        let modal = false;
-        if (loginReady && automaticRequested) {
-          automaticRequested = false;
-          // Attempt a native prompt once on browsers that have used a Connectifi passkey.
-          // Conditional autofill also discovers passkeys added or synced elsewhere.
-          try {
-            modal = usedOnThisBrowser() && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable?.() === true;
-          } catch { /* Fall back to autofill. */ }
-        }
+        // A previously used passkey can live in a synced manager or on a security key.
+        const modal = automaticRequested && usedOnThisBrowser();
+        automaticRequested = false;
         if (!valid() || (!modal && !await supportsAutofill()) || !valid()) return;
         wasModal = modal;
         const options = await api("/api/passkeys/login/options", { method: "POST", json: {}, signal: controller.signal });
@@ -98,7 +92,7 @@
         // the sign-in screen is active. This does not open a modal prompt.
         if (!modal) renewalTimer = setTimeout(() => { void stopAutofill().then(() => startAutofill()); }, 4 * 60 * 1000);
         passkeyHint(modal ? "Use your device unlock to sign in, or cancel to use your password." : "Select a saved passkey from username autofill, or choose Sign in with a passkey.");
-        const credential = await navigator.credentials.get({ publicKey: { ...requestOptions(options), allowCredentials: [], ...(modal ? { hints: ["client-device"] } : {}) }, mediation: modal ? "optional" : "conditional", signal: controller.signal });
+        const credential = await navigator.credentials.get({ publicKey: { ...requestOptions(options), allowCredentials: [] }, mediation: modal ? "optional" : "conditional", signal: controller.signal });
         if (!credential || !valid() || busy) return;
         clearTimeout(renewalTimer); renewalTimer = null;
         completing = busy = true;
