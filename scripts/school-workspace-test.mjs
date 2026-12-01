@@ -427,3 +427,66 @@ test('student-only public registration and parent-email privacy are enforced by 
  const own=vm.runInContext('safeUser({username:"alice",role:"member",parentEmails:["private-parent@example.test"]},{username:"alice",role:"member"})',context);assert.equal(own.parentEmails[0],'private-parent@example.test');
  const noParents=await call('alice','/api/profile',{parentEmails:[],grade:'8A'});assert.equal(noParents.status,400);
 });
+
+test("teacher feedback defaults to anonymous and named feedback reaches only its teacher and admins", async () => {
+  const storedUsers = JSON.parse(await readFile(app.FILES.users, "utf8"));
+  const fixtures = [
+    { username: "reviewer-a", role: "member", grade: "11A" },
+    { username: "reviewer-b", role: "member", grade: "11A" },
+    { username: "review-teacher", role: "moderator" },
+    { username: "other-teacher", role: "moderator" },
+  ];
+  await writeFile(app.FILES.users, JSON.stringify([...storedUsers, ...fixtures]));
+  for (const account of fixtures) {
+    const token = randomBytes(32).toString("hex");
+    tokens[account.username] = token;
+    app.sessions.set(app.hashSessionValue(token), { ...account, csrfToken: "test-csrf", expiresAt: Date.now() + 3600000 });
+  }
+  const room = "academic-class-11a";
+  const subject = "Physics";
+  assert.equal((await call("admin", "/api/academics/assignment", { room, subject, teacher: "review-teacher" })).status, 200);
+  const student = (await call("reviewer-a", "/api/academics")).data.student;
+  const assignment = student.teachers.find(entry => entry.subject === subject).id;
+  const legacy = JSON.parse(await readFile(app.FILES.academics, "utf8"));
+  legacy.feedback.push({ assignment, teacher: "review-teacher", subject, student: "previous-student", rating: 2, comment: "Older admin-only feedback" });
+  await writeFile(app.FILES.academics, JSON.stringify(legacy));
+
+  const submit = (from, payload) => call(from, "/api/academics/feedback", { assignment, rating: 4, ...payload });
+  const anonymousText = "More worked examples would help.";
+  const namedText = "The demonstration made sense.";
+  assert.equal((await submit("reviewer-a", { comment: anonymousText, student: "other-user" })).status, 200);
+  assert.equal((await submit("reviewer-a", { anonymous: false })).status, 409);
+  assert.equal((await submit("reviewer-b", { anonymous: false, comment: namedText, student: "other-user" })).status, 200);
+  assert.equal((await submit("review-teacher", { anonymous: false })).status, 403);
+
+  const admin = (await call("admin", "/api/academics")).data.admin.feedback;
+  const teacher = (await call("review-teacher", "/api/academics")).data.feedback;
+  assert.equal(teacher.length, 2);
+  for (const list of [admin, teacher]) {
+    const anonymous = list.find(entry => entry.comment === anonymousText);
+    assert.equal(anonymous.anonymous, true);
+    assert.equal(Object.hasOwn(anonymous, "student"), false);
+    assert.equal(Object.hasOwn(anonymous, "date"), false);
+    assert.equal(list.find(entry => entry.comment === namedText).student, "reviewer-b");
+  }
+  const old = admin.find(entry => entry.comment === "Older admin-only feedback");
+  assert.equal(old.anonymous, true);
+  assert.equal(Object.hasOwn(old, "student"), false);
+  assert.deepEqual((await call("other-teacher", "/api/academics")).data.feedback, []);
+  const studentData = (await call("reviewer-a", "/api/academics")).data;
+  assert.ok(studentData.student.submitted.includes(assignment));
+  assert.equal(Object.hasOwn(studentData, "feedback"), false);
+
+  const saved = JSON.parse(await readFile(app.FILES.academics, "utf8"));
+  assert.deepEqual(saved.feedbackSubmissions["reviewer-a"], [assignment]);
+  assert.equal(Object.hasOwn(saved.feedback.find(entry => entry.comment === anonymousText), "student"), false);
+
+  assert.equal((await call("admin", "/api/academics/assignment", { room, subject, teacher: "other-teacher" })).status, 200);
+  assert.deepEqual((await call("other-teacher", "/api/academics")).data.feedback, []);
+  assert.equal((await call("review-teacher", "/api/academics")).data.feedback.every(entry => entry.archived), true);
+  assert.equal((await submit("reviewer-a", { anonymous: "false", comment: "Review of the new assignment" })).status, 200);
+  const replacementFeedback = (await call("other-teacher", "/api/academics")).data.feedback;
+  assert.equal(replacementFeedback.length, 1);
+  assert.equal(replacementFeedback[0].anonymous, true);
+  assert.equal(Object.hasOwn(replacementFeedback[0], "student"), false);
+});

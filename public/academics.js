@@ -74,12 +74,19 @@
       const comment = make("textarea");
       comment.name = "comment";
       comment.maxLength = 2000;
+      const anonymous = make("input");
+      anonymous.type = "checkbox";
+      anonymous.name = "anonymous";
+      anonymous.defaultChecked = true;
+      const privacy = make("label");
+      privacy.className = "switch-row";
+      privacy.append(anonymous, make("span", "Submit anonymously"));
       body.append(form("feedback", "Teacher feedback", [
-        make("p", "School admins review this feedback. Leave names and identifying details out of comments."),
+        make("p", "Your teacher and school admins can read your feedback. If you turn off anonymity, they will see your username. Leave identifying details out of anonymous comments."),
         label("Teacher and subject", select("assignment", pending.map(entry => [entry.id, entry.subject + " · " + entry.teacher]), "Choose a teacher")),
         label("Rating", select("rating", [1, 2, 3, 4, 5].map(value => [value, value + " out of 5"]), "Choose a rating")),
-        label("Comment (optional)", comment),
-      ], "Send feedback"));
+        label("Comment (optional)", comment), privacy,
+      ], "Send feedback", data => ({ ...Object.fromEntries(data), anonymous: data.has("anonymous") })));
     }
   }
 
@@ -113,15 +120,22 @@
     body.append(form("reset", "Reset a student’s language choices", [
       label("Grade", grades()), label("Student username", input("student", 32)),
     ], "Reset choices"));
-    if (view.feedback.length) {
-      const panel = make("details");
-      panel.append(make("summary", "Teacher feedback (" + view.feedback.length + ")"));
-      for (const entry of [...view.feedback].reverse()) {
-        panel.append(make("h4", entry.teacher + " · " + entry.subject + " · " + entry.rating + "/5"),
-          make("p", entry.comment || "No written comment"));
-      }
-      body.append(panel);
+    renderFeedback(view.feedback, true);
+  }
+
+  function renderFeedback(feedback, admin = false) {
+    if (!feedback.length) return;
+    const panel = make("details");
+    panel.open = !admin;
+    const title = admin ? "Teacher feedback" : "Feedback for you";
+    panel.append(make("summary", title + " (" + feedback.length + ")"));
+    for (const entry of [...feedback].reverse()) {
+      const author = entry.anonymous ? "Anonymous" : entry.student;
+      const heading = (admin ? entry.teacher + " · " : "") + entry.subject + " · " + entry.rating + "/5";
+      panel.append(make("h4", heading), make("p", author + (entry.archived ? " · Past assignment" : "")),
+        make("p", entry.comment || "No written comment"));
     }
+    body.append(panel);
   }
 
   async function refresh(message = "") {
@@ -138,7 +152,8 @@
       else if (data.staff) {
         const list = make("ul");
         data.staff.forEach(entry => list.append(make("li", entry.roomName + " · " + entry.subject)));
-        body.append(list);
+        if (list.children.length) body.append(list);
+        renderFeedback(data.feedback || []);
       }
       root.hidden = !body.children.length;
       notice.textContent = message;
