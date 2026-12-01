@@ -22,7 +22,7 @@ const exportsCode = `; globalThis.app = {
   isPrivateBrowserAddress, assertSafeBrowserTarget, guardedBrowserFetch, serveBrowserFrame,
   consumeSecurityRate, securityRateLimits, verifyPasswordAsync, hashPasswordAsync,
   upsertHttpRealtimeClient, revokeSession, insertSharedSession, loadSharedSession, sendFrame, websocketServer, persistence,
-  readJson, writeJson, personalNotes, sharedProfileImage, validateUploadBuffer, safeContentDisposition, fetchAi,
+  readJson, writeJson, readWorkspaceRecords, readSessionAccount, onlineVisibility, personalNotes, sharedProfileImage, validateUploadBuffer, safeContentDisposition, fetchAi,
 };`;
 function harness(extraEnv = {}, overrideRequire = require) {
   const context = vm.createContext({
@@ -421,4 +421,73 @@ test("personal note backup restores archived notes and clears notes absent from 
   await app.personalNotes.restoreAccounts(users, { [users[1]]: archived });
   await app.personalNotes.restoreAccounts(users, snapshot);
   assert.equal(JSON.stringify(await app.personalNotes.exportAccounts(users)), JSON.stringify(snapshot));
+});
+
+test("presence indexing preserves same-grade access and respects current friendship and account grade", () => {
+  const alice = { username: "alice", grade: "8A", role: "member" };
+  const other = { username: "classmate", grade: "8C", role: "member" };
+  const friend = { username: "friend", grade: "9B", role: "member" };
+  const outsider = { username: "outsider", grade: "8A", role: "member" };
+  const stored = [alice, other, friend, { ...outsider, grade: "9A" }];
+  const visible = app.onlineVisibility(stored, { friendships: [{ users: ["Alice", "Friend"] }] })(alice);
+  assert.equal(visible(alice), true);
+  assert.equal(visible(other), true);
+  assert.equal(visible(friend), true);
+  assert.equal(visible(outsider), false);
+  assert.equal(app.onlineVisibility(stored, { friendships: [] })(alice)(friend), false);
+});
+
+test("workspace record reads batch MongoDB documents and fail closed when the batch fails", async () => {
+  const { app: isolated } = harness();
+  let batches = 0;
+  isolated.persistence.ready = true;
+  isolated.persistence.json = {
+    find(query) {
+      batches++;
+      assert.equal(JSON.stringify(query), JSON.stringify({ _id: { $in: ["users", "settings"] } }));
+      return {
+        project() { return this; },
+        async toArray() { return [{ _id: "settings", data: { serverEnabled: true } }, { _id: "users", data: [] }]; }
+      };
+    },
+    findOne() { throw Error("Unexpected read for a document returned in the batch"); }
+  };
+  const entries = [
+    { file: isolated.FILES.users, fallback: [] },
+    { file: isolated.FILES.settings, fallback: {} },
+    [],
+  ];
+  try {
+    const records = await isolated.readWorkspaceRecords(entries);
+    assert.equal(batches, 1);
+    assert.equal(records[1].serverEnabled, true);
+    assert.equal(records[0].length, 0);
+    assert.equal(records[2].length, 0);
+    isolated.persistence.json.find = () => { throw Error("Test database unavailable"); };
+    await assert.rejects(isolated.readWorkspaceRecords(entries), { statusCode: 503 });
+  } finally {
+    isolated.websocketServer.close();
+  }
+});
+
+test("persistent session account checks read one fresh account from MongoDB", async () => {
+  const { app: isolated } = harness();
+  isolated.persistence.ready = true;
+  let account = { username: "alice", role: "member" };
+  isolated.persistence.json = {
+    async findOne(query, options) {
+      assert.equal(query._id, "users");
+      assert.equal(options.projection.data.$elemMatch.username, "alice");
+      return account ? { _id: "users", data: [account] } : { _id: "users" };
+    }
+  };
+  try {
+    assert.equal((await isolated.readSessionAccount("alice")).role, "member");
+    account = { ...account, role: "moderator" };
+    assert.equal((await isolated.readSessionAccount("alice")).role, "moderator");
+    account = null;
+    assert.equal(await isolated.readSessionAccount("alice"), undefined);
+  } finally {
+    isolated.websocketServer.close();
+  }
 });

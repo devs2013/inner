@@ -1390,11 +1390,12 @@ async function routeApi(req, res, requestUrl) {
       readJson(FILES.friends, { requests: [], friendships: [] }),
       readJson(FILES.profiles, {}),
     ]);
+    const canSee = onlineVisibility(users, friends)(user);
     return json(res, 200, {
       ok: true,
       clientId: client.id,
-      peers: peerList(client.id, user, users, friends),
-      presence: presenceList(profiles, user, users, friends),
+      peers: peerList(client.id, canSee),
+      presence: presenceList(profiles, user, canSee),
       rtcConfig: await buildRtcConfigForRequest(req),
       fallback: "http",
       now: Date.now(),
@@ -1421,7 +1422,7 @@ async function routeApi(req, res, requestUrl) {
       ok: true,
       now: Date.now(),
       events,
-      peers: peerList(client.id, user, users, friends),
+      peers: peerList(client.id, onlineVisibility(users, friends)(user)),
     });
   }
 
@@ -1434,9 +1435,10 @@ async function routeApi(req, res, requestUrl) {
       readJson(FILES.friends, { requests: [], friendships: [] }),
       readJson(FILES.profiles, {}),
     ]);
+    const canSee = onlineVisibility(users, friends)(user);
     return json(res, 200, {
-      peers: peerList(clientId, user, users, friends),
-      presence: presenceList(profiles, user, users, friends),
+      peers: peerList(clientId, canSee),
+      presence: presenceList(profiles, user, canSee),
       now: Date.now(),
     });
   }
@@ -2007,9 +2009,11 @@ async function routeApi(req, res, requestUrl) {
     // Skip control-panel-only records during login. They are fetched when an
     // authorized administrator actually opens the relevant control panel.
     const fastState = requestUrl.searchParams.get("fast") === "1";
+    const record = (file, fallback) => ({ file, fallback });
     const [
       settings,
-      rooms,
+      storedRooms,
+      academicSettings,
       messages,
       secretMessages,
       dms,
@@ -2038,38 +2042,40 @@ async function routeApi(req, res, requestUrl) {
       plugins,
       automod,
       announcements,
-    ] = await Promise.all([
-      readJson(FILES.settings, {}),
-      readJson(FILES.rooms, []),
-      readJson(FILES.messages, []),
-      readJson(FILES.secretMessages, []),
-      readJson(FILES.dms, []),
-      readJson(FILES.dmGroups, []),
-      readJson(FILES.uploads, []),
-      readJson(FILES.stickers, []),
-      readJson(FILES.userPins, {}),
-      canManage(user) && !fastState ? readJson(FILES.accountRequests, []) : [],
-      readJson(FILES.store, { items: [], orders: [] }),
-      canManage(user) && !fastState ? readJson(FILES.aiRequests, []) : [],
-      canManage(user) && !fastState ? readJson(FILES.ai, {}) : {},
-      readJson(FILES.innerDocs, []),
-      readJson(FILES.vpn, {}),
-      readJson(FILES.users, []),
-      canOwn(user) && !fastState ? listBackups() : [],
-      readJson(FILES.profiles, {}),
-      readJson(FILES.friends, { requests: [], friendships: [] }),
-      readJson(FILES.invites, []),
-      canModerate(user) && !fastState ? readJson(FILES.reports, []) : [],
-      readJson(FILES.readReceipts, {}),
-      canModerate(user) && !fastState ? readJson(FILES.moderationLogs, []) : [],
-      !fastState ? readJson(FILES.logs, []) : [],
-      canDev(user) && !fastState ? readJson(FILES.devConfig, {}) : {},
-      readJson(FILES.voiceRooms, []),
-      canDev(user) && !fastState ? readJson(FILES.bots, []) : [],
-      canDev(user) && !fastState ? readJson(FILES.plugins, []) : [],
-      canModerate(user) && !fastState ? readJson(FILES.automod, {}) : {},
-      readJson(FILES.announcements, []),
+    ] = await readWorkspaceRecords([
+      record(FILES.settings, {}),
+      record(FILES.rooms, []),
+      record(FILES.academics, {}),
+      record(FILES.messages, []),
+      record(FILES.secretMessages, []),
+      record(FILES.dms, []),
+      record(FILES.dmGroups, []),
+      record(FILES.uploads, []),
+      record(FILES.stickers, []),
+      record(FILES.userPins, {}),
+      canManage(user) && !fastState ? record(FILES.accountRequests, []) : [],
+      record(FILES.store, { items: [], orders: [] }),
+      canManage(user) && !fastState ? record(FILES.aiRequests, []) : [],
+      canManage(user) && !fastState ? record(FILES.ai, {}) : {},
+      record(FILES.innerDocs, []),
+      record(FILES.vpn, {}),
+      record(FILES.users, []),
+      canOwn(user) && !fastState ? listBackups : [],
+      record(FILES.profiles, {}),
+      record(FILES.friends, { requests: [], friendships: [] }),
+      record(FILES.invites, []),
+      canModerate(user) && !fastState ? record(FILES.reports, []) : [],
+      record(FILES.readReceipts, {}),
+      canModerate(user) && !fastState ? record(FILES.moderationLogs, []) : [],
+      !fastState && canModerate(user) ? record(FILES.logs, []) : [],
+      canDev(user) && !fastState ? record(FILES.devConfig, {}) : {},
+      record(FILES.voiceRooms, []),
+      canDev(user) && !fastState ? record(FILES.bots, []) : [],
+      canDev(user) && !fastState ? record(FILES.plugins, []) : [],
+      canModerate(user) && !fastState ? record(FILES.automod, {}) : {},
+      record(FILES.announcements, []),
     ]);
+    const rooms = roomsWithRoster(storedRooms, users, academicSettings);
     if (clearExpiredUserRestrictions(users)) {
       await writeJson(FILES.users, users);
       broadcastManagers({ type: "users:update", users: users.map(safeUser) });
@@ -2079,19 +2085,14 @@ async function routeApi(req, res, requestUrl) {
       await writeJson(FILES.reports, visibleReports);
     }
     const accessibleRoomIds = new Set(rooms.filter((room) => canAccessRoom(room, user)).map((room) => room.id || "main"));
-    const normalizedMessages = messages
-      .map((message) => ({
-        ...message,
-        roomId: message.roomId || "main",
-      }))
-      .filter((message) => canManage(user) || accessibleRoomIds.has(message.roomId || "main"))
-      .map((message) => safeRoomMessage(message, user));
+    const visibleMessages = canManage(user)
+      ? messages
+      : messages.filter((message) => accessibleRoomIds.has(message.roomId || "main"));
     const visibleDms = (canManage(user)
       ? dms
       : dms.filter((entry) => Array.isArray(entry.participants) && entry.participants.includes(user.username)))
-      .filter((entry) => !entry.secret)
-      .map((entry) => safeDm(entry, user));
-    const visiblePeople = statePeopleForUser(users, profiles, user, friends, normalizedMessages, visibleDms);
+      .filter((entry) => !entry.secret);
+    const visiblePeople = statePeopleForUser(users, profiles, user, friends, visibleMessages, visibleDms);
     return json(res, 200, {
       csrfToken: csrfTokenForRequest(req),
       user: safeUser(users.find(entry => entry.username === user.username) || user, user),
@@ -2100,10 +2101,10 @@ async function routeApi(req, res, requestUrl) {
       rtcStatus: buildRtcStatus(),
       uploadConfig: safeUploadConfig(settings),
       rooms: safeRoomsForUser(rooms, user),
-      messages: normalizedMessages.slice(-STATE_MESSAGE_LIMIT),
+      messages: visibleMessages.slice(-STATE_MESSAGE_LIMIT).map((message) => safeRoomMessage(message, user)),
       secretMessages: safeSecretMessages(secretMessages, user, settings).slice(-STATE_MESSAGE_LIMIT),
       secretDms: safeSecretDms(dms, user, settings).slice(-STATE_DM_LIMIT),
-      dms: visibleDms.slice(-STATE_DM_LIMIT),
+      dms: visibleDms.slice(-STATE_DM_LIMIT).map((dm) => safeDm(dm, user)),
       dmGroups: safeDmGroups(dmGroups, user),
       files: safeFileRecords(files, user, rooms).slice(0, STATE_FILE_LIMIT),
       stickers: safeStickers(stickers, user, files),
@@ -2124,7 +2125,7 @@ async function routeApi(req, res, requestUrl) {
       invites: canManage(user) && !fastState ? invites.slice(-100) : safeInvitesForUser(invites, user),
       reports: fastState ? [] : safeActiveReports(visibleReports, settings),
       liveIpTracking: canOwn(user) ? liveIpTracking(users) : [],
-      readReceipts: safeReadReceipts(readReceipts, user, { messages: normalizedMessages, dms: visibleDms, dmGroups }),
+      readReceipts: safeReadReceipts(readReceipts, user, { messages: visibleMessages, dms: visibleDms, dmGroups }),
       moderationLogs: !fastState && canViewAuditLogs(user, settings) ? safeLogEntries(moderationLogs.slice(-Math.min(STATE_LOG_LIMIT, 250)), user) : [],
       logs: canViewAuditLogs(user, settings) && !fastState ? safeLogEntries(logs.slice(0, STATE_LOG_LIMIT), user) : [],
       dev: canDev(user) && !fastState
@@ -2135,7 +2136,7 @@ async function routeApi(req, res, requestUrl) {
       plugins: canDev(user) && !fastState ? plugins : [],
       automod: canUseModerationCapability(user, settings, "auto-moderation") && !fastState ? automod : {},
       announcements: safeAnnouncements(announcements, user, rooms),
-      presence: presenceList(profiles, user, users, friends),
+      presence: presenceList(profiles, user, onlineVisibility(users, friends)(user)),
     });
   }
 
@@ -5443,10 +5444,11 @@ async function handleUpgrade(req, socket, head = Buffer.alloc(0)) {
         readJson(FILES.profiles, {}), buildRtcConfigForRequest(req),
       ]);
       if (!wsClients.has(id) || !realtimeSessionActive(client)) return closeWs(client);
+      const canSee = onlineVisibility(users, friends)(user);
       sendWs(client, {
         type: "hello", clientId: id, user: safeUser(user),
-        peers: peerList(id, user, users, friends),
-        presence: presenceList(profiles, user, users, friends), rtcConfig, rtcStatus: buildRtcStatus(),
+        peers: peerList(id, canSee),
+        presence: presenceList(profiles, user, canSee), rtcConfig, rtcStatus: buildRtcStatus(),
       });
       await broadcastPeerJoined(client, id);
     })().catch(() => closeWs(client));
@@ -6147,11 +6149,11 @@ async function unmarkDeletedDefault(username, updatedBy) {
   });
 }
 
-function peerList(exceptId, viewer, users = [], friends = { friendships: [] }) {
+function peerList(exceptId, canSee) {
   pruneHttpRealtime();
   return realtimeClients()
     .filter((client) => client.id !== exceptId)
-    .filter((client) => canSeeOnlineUser(viewer, client, users, friends))
+    .filter(canSee)
     .map(peerSummary);
 }
 
@@ -6266,9 +6268,10 @@ async function broadcastPeerJoined(joinedClient, exceptId) {
     readJson(FILES.users, []),
     readJson(FILES.friends, { requests: [], friendships: [] }),
   ]);
+  const visibleFor = onlineVisibility(users, friends);
   for (const client of realtimeClients()) {
     if (client.id === exceptId) continue;
-    if (canSeeOnlineUser(client, joinedClient, users, friends)) {
+    if (visibleFor(client)(joinedClient)) {
       deliverRealtime(client, { type: "peer:joined", peer: peerSummary(joinedClient) });
     }
   }
@@ -6279,8 +6282,9 @@ async function broadcastPresenceUpdate(profiles) {
     readJson(FILES.users, []),
     readJson(FILES.friends, { requests: [], friendships: [] }),
   ]);
+  const visibleFor = onlineVisibility(users, friends);
   for (const client of realtimeClients()) {
-    deliverRealtime(client, { type: "presence:update", presence: presenceList(profiles, client, users, friends) });
+    deliverRealtime(client, { type: "presence:update", presence: presenceList(profiles, client, visibleFor(client)) });
   }
 }
 
@@ -6470,6 +6474,23 @@ async function insertSharedSession(token, session) {
   if (oldest.length) await collection.deleteMany({ _id: { $in: oldest.map(entry => entry._id) } });
 }
 
+async function readSessionAccount(username) {
+  if (persistence.ready) {
+    try {
+      const document = await persistence.json.findOne(
+        { _id: jsonStorageKey(FILES.users) },
+        { projection: { data: { $elemMatch: { username } } } }
+      );
+      if (document) return document.data?.[0];
+    } catch (error) {
+      persistence.error = error.message || "Cloud read failed";
+      throw Object.assign(new Error("Database temporarily unavailable"), { statusCode: 503 });
+    }
+  }
+  const users = await readJson(FILES.users, []);
+  return users.find(user => user.username === username);
+}
+
 async function loadSharedSession(token) {
   if (!persistence.sessions || !token) return;
   const cached = sessions.get(token);
@@ -6479,8 +6500,7 @@ async function loadSharedSession(token) {
     if (cached) revokeSession(token, false);
     return;
   }
-  const users = await readJson(FILES.users, []);
-  const user = users.find(entry => entry.username === record.username);
+  const user = await readSessionAccount(record.username);
   if (!user || isUserBanned(user) || record.role !== effectiveRole(user) ||
       record.credentialVersion !== hashSessionValue(user.passwordHash || "") ||
       (user.graduation?.deleteAfter && Date.parse(user.graduation.deleteAfter) <= Date.now())) {
@@ -6900,7 +6920,9 @@ function statePeopleForUser(users, profiles, viewer, friends = { friendships: []
   }
   for (const message of messages || []) visible.add(normalizeUsername(message.user));
   for (const dm of dms || []) {
-    for (const participant of dm.participants || []) visible.add(normalizeUsername(participant));
+    if (Array.isArray(dm.participants)) {
+      for (const participant of dm.participants.map(name => String(name || "")).filter(Boolean).slice(0, 100)) visible.add(normalizeUsername(participant));
+    }
     visible.add(normalizeUsername(dm.from));
     visible.add(normalizeUsername(dm.to));
   }
@@ -7028,11 +7050,11 @@ function safeLogEntry(entry = {}) {
   return safe;
 }
 
-function presenceList(profiles, viewer, users = [], friends = { friendships: [] }) {
+function presenceList(profiles, viewer, canSee) {
   const online = new Map();
   for (const client of realtimeClients()) {
     if (client.invisible && (!viewer || viewer.username !== client.username)) continue;
-    if (!canSeeOnlineUser(viewer, client, users, friends)) continue;
+    if (!canSee(client)) continue;
     online.set(client.username, {
       username: client.username,
       role: normalizeRole(client.role),
@@ -7115,15 +7137,35 @@ function exactFriendUsernameMatch(candidate, query) {
   return text === username;
 }
 
-function canSeeOnlineUser(viewer, target, users = [], friends = { friendships: [] }) {
-  if (!viewer || !target) return false;
-  if (String(viewer.username || "").toLowerCase() === String(target.username || "").toLowerCase()) return true;
-  if (canManage(viewer)) return true;
-  const targetUser = users.find((entry) => String(entry.username || "").toLowerCase() === String(target.username || "").toLowerCase()) || target;
-  const viewerGrade = normalizeGrade(viewer.grade || "");
-  const targetGrade = normalizeGrade(targetUser.grade || "");
-  if (sameGrade(viewerGrade, targetGrade)) return true;
-  return areFriends(friends, viewer.username, target.username);
+function onlineVisibility(users, friends) {
+  const gradeByName = new Map();
+  for (const user of users) {
+    const name = String(user.username || "").toLowerCase();
+    if (!gradeByName.has(name)) gradeByName.set(name, gradeYear(user.grade));
+  }
+  const memberships = new Map();
+  for (const friendship of friends.friendships || []) {
+    if (!Array.isArray(friendship.users)) continue;
+    const names = new Set(friendship.users.map(name => String(name).toLowerCase()));
+    for (const name of names) {
+      if (!memberships.has(name)) memberships.set(name, []);
+      memberships.get(name).push(names);
+    }
+  }
+  return viewer => {
+    if (!viewer) return () => false;
+    if (canManage(viewer)) return target => Boolean(target);
+    const viewerName = String(viewer.username || "").toLowerCase();
+    const viewerGrade = gradeYear(viewer.grade);
+    const groups = memberships.get(viewerName) || [];
+    return target => {
+      if (!target) return false;
+      const name = String(target.username || "").toLowerCase();
+      return viewerName === name ||
+        (Boolean(viewerGrade) && viewerGrade === (gradeByName.get(name) ?? gradeYear(target.grade))) ||
+        groups.some(group => group.has(name));
+    };
+  };
 }
 
 function broadcastFriendUpdate(friends, ...usernames) {
@@ -11150,8 +11192,33 @@ async function readJson(file, fallback) {
   const [rooms, users, settings] = await Promise.all([
     readStoredJson(file, fallback), readStoredJson(FILES.users, []), readStoredJson(FILES.academics, {}),
   ]);
-  // Preserve legacy rooms and their data while deriving academic membership from the current roster.
+  return roomsWithRoster(rooms, users, settings);
+}
+
+function roomsWithRoster(rooms, users, settings) {
   return academic.roomsFor(academic.getState(settings), rooms || [], users, isAcademicTeacher, isAcademicStudent, classRoomGrade);
+}
+
+async function readWorkspaceRecords(entries) {
+  const read = (entry, documents) => {
+    if (typeof entry === "function") return entry();
+    if (!entry.file) return entry;
+    const key = jsonStorageKey(entry.file);
+    return documents?.has(key) ? documents.get(key) : readStoredJson(entry.file, entry.fallback);
+  };
+  if (!persistence.ready) return Promise.all(entries.map(entry => read(entry)));
+  try {
+    const keys = entries.filter(entry => typeof entry === "object" && entry.file)
+      .map(entry => jsonStorageKey(entry.file)).filter(Boolean);
+    const records = await persistence.json.find({ _id: { $in: keys } })
+      .project({ _id: 1, data: 1 }).toArray();
+    const documents = new Map(records.filter(record => Object.hasOwn(record, "data"))
+      .map(record => [record._id, record.data]));
+    return await Promise.all(entries.map(entry => read(entry, documents)));
+  } catch (error) {
+    persistence.error = error.message || "Cloud read failed";
+    throw Object.assign(new Error("Database temporarily unavailable"), { statusCode: 503 });
+  }
 }
 
 async function readStoredJson(file, fallback) {

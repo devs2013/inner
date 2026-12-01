@@ -3807,7 +3807,8 @@ function connectSocket(options = {}) {
       setConnection("Live");
       scheduleConnectionDowngrade();
       startHttpRealtimeFallback();
-      state.reconnectTimer = setTimeout(connectSocket, state.reconnectDelay);
+      const reconnectWait = Math.round(state.reconnectDelay * (0.8 + Math.random() * 0.4));
+      state.reconnectTimer = setTimeout(connectSocket, reconnectWait);
       state.reconnectDelay = Math.min(15000, Math.round(state.reconnectDelay * 1.5));
     } else {
       setConnection("Signed out");
@@ -5287,7 +5288,7 @@ async function recoverRealtimeState(wasReconnect) {
 }
 
 async function refreshStateFromServer() {
-  const data = await api("/api/state");
+  const data = await api("/api/state?fast=1");
   state.user = data.user || state.user;
   window.ConnectifiGradesAdmin?.updateBanner();
   state.settings = data.settings || state.settings;
