@@ -11183,6 +11183,8 @@ const academics = academic.createAcademics({
   },
   users: () => readJson(FILES.users, []),
   json, readBody: readJsonBody, manage: user => canManage(user) && effectiveRole(user) === "admin",
+  canRevealFeedback: canOwn,
+  logFeedbackReveal: (user, feedbackId, req) => addSystemLog("academic.feedback.author-revealed", user.username, { feedbackId }, req),
   isStudent: isAcademicStudent, isTeacher: isAcademicTeacher,
   changed: async () => broadcastRoomsUpdate(await readJson(FILES.rooms, [])),
 });

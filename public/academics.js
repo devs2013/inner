@@ -82,11 +82,11 @@
       privacy.className = "switch-row";
       privacy.append(anonymous, make("span", "Submit anonymously"));
       body.append(form("feedback", "Teacher feedback", [
-        make("p", "Your teacher and school admins can read your feedback. If you turn off anonymity, they will see your username. Leave identifying details out of anonymous comments."),
+        make("p", "Your teacher and school admins can read your feedback. With anonymity on, only an owner admin can reveal your username. Turn it off to show your username to everyone who can read the feedback."),
         label("Teacher and subject", select("assignment", pending.map(entry => [entry.id, entry.subject + " · " + entry.teacher]), "Choose a teacher")),
         label("Rating", select("rating", [1, 2, 3, 4, 5].map(value => [value, value + " out of 5"]), "Choose a rating")),
         label("Comment (optional)", comment), privacy,
-      ], "Send feedback", data => ({ ...Object.fromEntries(data), anonymous: data.has("anonymous") })));
+      ], "Send feedback", data => ({ ...Object.fromEntries(data), anonymous: data.has("anonymous"), ownerRevealNotice: true })));
     }
   }
 
@@ -132,10 +132,56 @@
     for (const entry of [...feedback].reverse()) {
       const author = entry.anonymous ? "Anonymous" : entry.student;
       const heading = (admin ? entry.teacher + " · " : "") + entry.subject + " · " + entry.rating + "/5";
-      panel.append(make("h4", heading), make("p", author + (entry.archived ? " · Past assignment" : "")),
-        make("p", entry.comment || "No written comment"));
+      const authorLabel = make("p", author);
+      panel.append(make("h4", heading), authorLabel);
+      if (entry.archived) panel.append(make("p", "Past assignment"));
+      panel.append(make("p", entry.comment || "No written comment"));
+      if (admin && entry.revealId) addAuthorToggle(panel, authorLabel, entry.revealId);
     }
     body.append(panel);
+  }
+
+  function addAuthorToggle(panel, author, id) {
+    const toggle = make("button", "Reveal student");
+    toggle.type = "button";
+    toggle.className = "secondary-button compact-button";
+    author.id = "feedback-author-" + id;
+    author.setAttribute("aria-live", "polite");
+    toggle.setAttribute("aria-controls", author.id);
+    const hide = () => {
+      author.textContent = "Anonymous";
+      toggle.textContent = "Reveal student";
+      toggle.setAttribute("aria-expanded", "false");
+    };
+    hide();
+    const error = make("p");
+    error.setAttribute("role", "status");
+    panel.append(toggle, error);
+    let request = 0;
+    panel.addEventListener("toggle", () => {
+      if (panel.open) return;
+      request++;
+      hide();
+      toggle.disabled = false;
+      error.textContent = "";
+    });
+    toggle.onclick = async () => {
+      if (toggle.getAttribute("aria-expanded") === "true") return hide();
+      const attempt = ++request;
+      toggle.disabled = true;
+      error.textContent = "";
+      try {
+        const result = await api("/api/academics/reveal-feedback-author", { method: "POST", json: { id } });
+        if (attempt !== request || !toggle.isConnected || !panel.open) return;
+        author.textContent = result.student;
+        toggle.textContent = "Hide student";
+        toggle.setAttribute("aria-expanded", "true");
+      } catch (failure) {
+        if (attempt === request) error.textContent = failure.message;
+      } finally {
+        if (attempt === request) toggle.disabled = false;
+      }
+    };
   }
 
   async function refresh(message = "") {

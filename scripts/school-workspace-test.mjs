@@ -435,6 +435,7 @@ test("teacher feedback defaults to anonymous and named feedback reaches only its
     { username: "reviewer-b", role: "member", grade: "11A" },
     { username: "review-teacher", role: "moderator" },
     { username: "other-teacher", role: "moderator" },
+    { username: "regular-admin", role: "admin" },
   ];
   await writeFile(app.FILES.users, JSON.stringify([...storedUsers, ...fixtures]));
   for (const account of fixtures) {
@@ -454,7 +455,7 @@ test("teacher feedback defaults to anonymous and named feedback reaches only its
   const submit = (from, payload) => call(from, "/api/academics/feedback", { assignment, rating: 4, ...payload });
   const anonymousText = "More worked examples would help.";
   const namedText = "The demonstration made sense.";
-  assert.equal((await submit("reviewer-a", { comment: anonymousText, student: "other-user" })).status, 200);
+  assert.equal((await submit("reviewer-a", { comment: anonymousText, student: "other-user", ownerRevealNotice: true })).status, 200);
   assert.equal((await submit("reviewer-a", { anonymous: false })).status, 409);
   assert.equal((await submit("reviewer-b", { anonymous: false, comment: namedText, student: "other-user" })).status, 200);
   assert.equal((await submit("review-teacher", { anonymous: false })).status, 403);
@@ -469,9 +470,26 @@ test("teacher feedback defaults to anonymous and named feedback reaches only its
     assert.equal(Object.hasOwn(anonymous, "date"), false);
     assert.equal(list.find(entry => entry.comment === namedText).student, "reviewer-b");
   }
+  const ownerEntry = admin.find(entry => entry.comment === anonymousText);
+  assert.equal(typeof ownerEntry.revealId, "string");
+  assert.equal(Object.hasOwn(ownerEntry, "ownerStudent"), false);
+  assert.equal(Object.hasOwn(teacher.find(entry => entry.comment === anonymousText), "revealId"), false);
+  const revealPath = "/api/academics/reveal-feedback-author";
+  for (const user of ["review-teacher", "other-teacher", "reviewer-a", "regular-admin"]) {
+    assert.equal((await call(user, revealPath, { id: ownerEntry.revealId })).status, 403);
+  }
+  assert.equal((await call("admin", revealPath, { id: ownerEntry.revealId }, "POST", { "X-CSRF-Token": "" })).status, 403);
+  const reveal = await call("admin", revealPath, { id: ownerEntry.revealId });
+  assert.deepEqual(reveal, { status: 200, data: { student: "reviewer-a" } });
+  const logs = JSON.parse(await readFile(app.FILES.logs, "utf8"));
+  const audit = logs.find(entry => entry.action === "academic.feedback.author-revealed");
+  assert.equal(audit.actor, "admin");
+  assert.deepEqual(audit.details, { feedbackId: ownerEntry.revealId });
+
   const old = admin.find(entry => entry.comment === "Older admin-only feedback");
   assert.equal(old.anonymous, true);
   assert.equal(Object.hasOwn(old, "student"), false);
+  assert.equal(Object.hasOwn(old, "revealId"), false);
   assert.deepEqual((await call("other-teacher", "/api/academics")).data.feedback, []);
   const studentData = (await call("reviewer-a", "/api/academics")).data;
   assert.ok(studentData.student.submitted.includes(assignment));
@@ -489,4 +507,8 @@ test("teacher feedback defaults to anonymous and named feedback reaches only its
   assert.equal(replacementFeedback.length, 1);
   assert.equal(replacementFeedback[0].anonymous, true);
   assert.equal(Object.hasOwn(replacementFeedback[0], "student"), false);
+  const olderClientEntry = (await call("admin", "/api/academics")).data.admin.feedback.find(entry => entry.comment === "Review of the new assignment");
+  assert.equal(Object.hasOwn(olderClientEntry, "revealId"), false);
+  await vm.runInContext('academics.removeAccount("reviewer-a")', context);
+  assert.equal((await call("admin", revealPath, { id: ownerEntry.revealId })).status, 404);
 });
