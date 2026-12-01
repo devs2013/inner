@@ -21,8 +21,8 @@ const exportsCode = `; globalThis.app = {
   readJsonBody, readBody, getCookie, isSameOriginRequest, getClientIp, isHttpsRequest,
   isPrivateBrowserAddress, assertSafeBrowserTarget, guardedBrowserFetch, serveBrowserFrame,
   consumeSecurityRate, securityRateLimits, verifyPasswordAsync, hashPasswordAsync,
-  upsertHttpRealtimeClient, revokeSession, sendFrame, websocketServer, persistence,
-  readJson, writeJson, validateUploadBuffer, safeContentDisposition, fetchAi,
+  upsertHttpRealtimeClient, revokeSession, insertSharedSession, loadSharedSession, sendFrame, websocketServer, persistence,
+  readJson, writeJson, personalNotes, sharedProfileImage, validateUploadBuffer, safeContentDisposition, fetchAi,
 };`;
 function harness(extraEnv = {}, overrideRequire = require) {
   const context = vm.createContext({
@@ -342,4 +342,67 @@ test("members cannot use privileged account and owner recovery endpoints", async
     });
     assert.equal(response.status, 403, route);
   }
+});
+
+test("persistent sessions share records across instances and do not return after revocation", async () => {
+  const first = harness().app;
+  const second = harness().app;
+  const records = new Map();
+  const collection = {
+    async insertOne(record) { records.set(record._id, record); },
+    find() {
+      return {
+        sort() { return this; },
+        skip() { return this; },
+        project() { return this; },
+        async toArray() { return []; },
+      };
+    },
+    async findOne({ _id, expires }) {
+      const record = records.get(_id);
+      return record?.expires > expires.$gt ? record : null;
+    },
+    async deleteOne({ _id }) { records.delete(_id); },
+  };
+  first.persistence.sessions = collection;
+  second.persistence.sessions = collection;
+  const token = first.hashSessionValue("synthetic-persistent-session");
+  const session = {
+    username: "alice",
+    role: "member",
+    csrfToken: "fixture",
+    expiresAt: Date.now() + 60000,
+    createdAt: Date.now(),
+    credentialVersion: first.hashSessionValue(""),
+    persistent: true,
+  };
+  try {
+    first.sessions.set(token, session);
+    await first.insertSharedSession(token, session);
+    await second.loadSharedSession(token);
+    assert.equal(second.sessions.get(token)?.username, "alice");
+    await first.revokeSession(token);
+    await second.loadSharedSession(token);
+    assert.equal(second.sessions.has(token), false);
+    assert.equal(records.size, 0);
+  } finally {
+    first.websocketServer.close();
+    second.websocketServer.close();
+  }
+});
+
+test("shared profile images use embedded images without third-party requests", () => {
+  assert.equal(app.sharedProfileImage("https://images.example.test/avatar.png"), "");
+  assert.equal(app.sharedProfileImage("data:image/png;base64,AA=="), "data:image/png;base64,AA==");
+});
+
+test("personal note backup restores archived notes and clears notes absent from the snapshot", async () => {
+  const users = ["notes-fixture-a", "notes-fixture-b"];
+  const archived = [{ id: "note", title: "Saved", content: "Fixture" }];
+  await app.personalNotes.restoreAccounts(users, { [users[0]]: archived });
+  const snapshot = await app.personalNotes.exportAccounts(users);
+  assert.equal(JSON.stringify(snapshot), JSON.stringify({ [users[0]]: archived }));
+  await app.personalNotes.restoreAccounts(users, { [users[1]]: archived });
+  await app.personalNotes.restoreAccounts(users, snapshot);
+  assert.equal(JSON.stringify(await app.personalNotes.exportAccounts(users)), JSON.stringify(snapshot));
 });

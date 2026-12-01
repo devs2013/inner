@@ -13,7 +13,8 @@ serviceAccountKey.json
 .env*
 
 # Local deployment configuration and private credentials
-ENV.txt
+[Ee][Nn][Vv].[Tt][Xx][Tt]
+*_[Ee][Nn][Vv].[Tt][Xx][Tt]
 *.pem
 *.key
 *.p12

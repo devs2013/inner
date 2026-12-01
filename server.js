@@ -481,11 +481,14 @@ async function initPersistence() {
     await client.connect();
     const db = client.db(MONGODB_DB);
     const jsonCollection = db.collection(MONGODB_JSON_COLLECTION);
+    const sessionCollection = db.collection(MONGODB_JSON_COLLECTION + "_sessions");
     const uploadBucket = new mongodb.GridFSBucket(db, { bucketName: MONGODB_UPLOAD_BUCKET });
     const uploadFiles = db.collection(`${MONGODB_UPLOAD_BUCKET}.files`);
 
     await Promise.all([
       jsonCollection.createIndex({ updatedAt: -1 }).catch(() => {}),
+      sessionCollection.createIndex({ expires: 1 }, { expireAfterSeconds: 0 }),
+      sessionCollection.createIndex({ usernameKey: 1, createdAt: -1, _id: -1 }),
       uploadFiles.createIndex({ filename: 1, uploadDate: -1 }).catch(() => {}),
       uploadFiles.createIndex({ "metadata.id": 1 }).catch(() => {}),
     ]);
@@ -495,6 +498,7 @@ async function initPersistence() {
     persistence.client = client;
     persistence.db = db;
     persistence.json = jsonCollection;
+    persistence.sessions = sessionCollection;
     persistence.uploadBucket = uploadBucket;
     persistence.uploadFiles = uploadFiles;
     persistence.ObjectId = mongodb.ObjectId;
@@ -994,6 +998,7 @@ async function route(req, res) {
   }
 
   if (pathname.startsWith("/uploads/")) {
+    await loadSharedSession(requestSessionKey(req));
     const user = requireUser(req, res);
     if (!user) return;
     return serveUpload(req, res, pathname, user);
@@ -1052,9 +1057,9 @@ async function completeLogin(users, user, req, res, authenticationMethod = "pass
 
     const persistent = effectivePersistentLogin(user, settings, rooms);
     const previousToken = requestSessionKey(req);
-    if (previousToken) revokeSession(previousToken);
+    if (previousToken) await revokeSession(previousToken);
     const accountSessions = [...sessions.entries()].filter(([, entry]) => entry.username === user.username);
-    while (accountSessions.length >= 10) revokeSession(accountSessions.shift()[0]);
+    while (accountSessions.length >= 10) await revokeSession(accountSessions.shift()[0]);
     if (sessions.size >= WS_MAX_CLIENTS * 20) return loginFailure( 503, { error: "Session capacity reached. Please try again later." });
     const passkeyPrompt = authenticationMethod === "password" ? await getPasskeyHandler().recordPasswordLogin(user) : false;
     const token = crypto.randomBytes(32).toString("hex");
@@ -1144,8 +1149,13 @@ async function completeLogin(users, user, req, res, authenticationMethod = "pass
     }
 
     if (persistent) {
-      try { await persistSessions(); }
-      catch (error) { revokeSession(sessionKey); throw error; }
+      try {
+        if (persistence.sessions) await insertSharedSession(sessionKey, sessions.get(sessionKey));
+        else await persistSessions();
+      } catch (error) {
+        revokeSession(sessionKey);
+        throw error;
+      }
     } else await sessionWrites;
     const existingCookies = res.getHeader?.("Set-Cookie");
     const loginCookie = sessionCookie(token, req, persistent ? Math.floor(SESSION_PERSISTENT_MS / 1000) : null);
@@ -1162,7 +1172,28 @@ async function completeLogin(users, user, req, res, authenticationMethod = "pass
 let passkeyHandler;
 let googleLoginHandler;
 function handleGoogleLogin(req,res,url) {
-  googleLoginHandler ||= require('./lib/google-login')({users:()=>readJson(FILES.users,[]),login:completeLogin,json,cookie:getCookie,isHttps:isHttpsRequest,ip:getClientIp,rate:consumeSecurityRate});
+  googleLoginHandler ||= require("./lib/google-login")({
+    users: () => readJson(FILES.users, []), login: completeLogin, json, cookie: getCookie,
+    isHttps: isHttpsRequest, ip: getClientIp, rate: consumeSecurityRate,
+    linkSession(request) {
+      const token = requestSessionKey(request);
+      const user = getSessionUser(request);
+      if (!user || (sessions.get(token)?.passwordAuthenticatedAt || 0) < Date.now() - 5 * 60000) return null;
+      return { username: user.username, token };
+    },
+    linkAccount(username, subject, email) {
+      return withAcademicUserWriteLock(async (users, commit) => {
+        const user = users.find(entry => entry.username === username);
+        const verifiedEmail = normalizeSignupEmail(email);
+        if (!user || !verifiedEmail || normalizeSignupEmail(user.email) !== verifiedEmail ||
+            (user.googleSubject && user.googleSubject !== subject) ||
+            users.some(entry => entry.username !== username && entry.googleSubject === subject)) return false;
+        user.googleSubject = subject;
+        await commit(users);
+        return true;
+      });
+    },
+  });
   return googleLoginHandler(req,res,url);
 }
 function getPasskeyHandler() {
@@ -1239,8 +1270,9 @@ function syncPromotedStudents(students) {
 }
 
 async function routeApi(req, res, requestUrl) {
+  await loadSharedSession(requestSessionKey(req));
   const pathname = requestUrl.pathname;
-  if (pathname.startsWith('/api/auth/google') && await handleGoogleLogin(req,res,requestUrl)) return;
+  if (req.method === 'GET' && pathname.startsWith('/api/auth/google') && await handleGoogleLogin(req,res,requestUrl)) return;
 
   if (requiresCsrfProtection(req) && (
     req.headers["sec-fetch-site"] === "cross-site" ||
@@ -1263,6 +1295,7 @@ async function routeApi(req, res, requestUrl) {
     return json(res, 403, { error: "Invalid security token" });
   }
 
+  if (pathname.startsWith("/api/auth/google") && await handleGoogleLogin(req, res, requestUrl)) return;
   if (await handlePasskeys(req, res, pathname)) return;
 
   if (req.method === "POST" && pathname === "/api/login") {
@@ -3638,6 +3671,7 @@ async function routeApi(req, res, requestUrl) {
     const restored = await restoreBackup(fileName, user.username);
     const backups = await listBackups();
     sessions.clear();
+    if (persistence.sessions) await persistence.sessions.deleteMany({});
     await persistSessions();
     broadcast({ type: "force:logout", reason: "Backup restored. Sign in again." });
     for (const client of realtimeClients()) if (canOwn(client)) deliverRealtime(client, { type: "backups:update", backups });
@@ -5357,6 +5391,7 @@ async function handleUpgrade(req, socket, head = Buffer.alloc(0)) {
   const requestUrl = new URL(req.url, `http://${req.headers.host || `${HOST}:${PORT}`}`);
   if (requestUrl.pathname !== "/ws") return socket.destroy();
   if (!isSameOriginRequest(req)) return socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+  await loadSharedSession(requestSessionKey(req));
   const user = getSessionUser(req);
   if (!user) return socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
   if (!consumeSecurityRate(`upgrade:${getClientIp(req)}`, AUTH_IP_REQUEST_LIMIT, 60000)) {
@@ -5424,7 +5459,14 @@ async function drainRealtimeMessages(client) {
   try {
     while (client.messageQueue.length && wsClients.has(client.id) && realtimeSessionActive(client)) {
       const entry = client.messageQueue.shift();
-      try { await handleWsMessage(client, entry.message); }
+      try {
+        if (persistence.sessions && sessions.get(client.sessionToken)?.persistent) {
+          await loadSharedSession(client.sessionToken);
+          if (!realtimeSessionActive(client)) return closeWs(client);
+          client.grade = sessions.get(client.sessionToken).grade;
+        }
+        await handleWsMessage(client, entry.message);
+      }
       catch { sendWs(client, { type: "error", error: "Live update failed" }); }
       finally { client.queuedBytes -= entry.bytes; }
     }
@@ -5919,6 +5961,7 @@ async function removeClient(id) {
 function startWsHeartbeat() {
   clearInterval(wsHeartbeatTimer);
   wsHeartbeatTimer = setInterval(() => {
+    if (persistence.sessions) void reconcileSharedRealtimeSessions().catch(() => {});
     const now = Date.now();
     for (const [token, session] of sessions) {
       if (session.expiresAt <= now || (session.graduationDeleteAfter && Date.parse(session.graduationDeleteAfter) <= now)) revokeSession(token);
@@ -6069,6 +6112,7 @@ function sanitizeRealtimeClientId(value) {
 
 async function expireUserSessions(username) {
   const lower = String(username || "").toLowerCase();
+  if (persistence.sessions) await persistence.sessions.deleteMany({ usernameKey: lower });
   for (const [token, session] of sessions) {
     if (String(session.username || "").toLowerCase() === lower) revokeSession(token);
   }
@@ -6414,7 +6458,58 @@ function requestSessionKey(req) {
   return /^[a-f0-9]{64}$/.test(token || "") ? hashSessionValue(token) : "";
 }
 
+async function insertSharedSession(token, session) {
+  const { username, role, csrfToken, credentialVersion, expiresAt, createdAt, passwordAuthenticatedAt } = session;
+  const collection = persistence.sessions;
+  await collection.insertOne({
+    _id: token, username, usernameKey: username.toLowerCase(), role, csrfToken, credentialVersion,
+    expiresAt, expires: new Date(expiresAt), createdAt, passwordAuthenticatedAt,
+  });
+  const oldest = await collection.find({ usernameKey: username.toLowerCase() })
+    .sort({ createdAt: -1, _id: -1 }).skip(10).project({ _id: 1 }).toArray();
+  if (oldest.length) await collection.deleteMany({ _id: { $in: oldest.map(entry => entry._id) } });
+}
+
+async function loadSharedSession(token) {
+  if (!persistence.sessions || !token) return;
+  const cached = sessions.get(token);
+  if (cached && !cached.persistent) return;
+  const record = await persistence.sessions.findOne({ _id: token, expires: { $gt: new Date() } });
+  if (!record) {
+    if (cached) revokeSession(token, false);
+    return;
+  }
+  const users = await readJson(FILES.users, []);
+  const user = users.find(entry => entry.username === record.username);
+  if (!user || isUserBanned(user) || record.role !== effectiveRole(user) ||
+      record.credentialVersion !== hashSessionValue(user.passwordHash || "") ||
+      (user.graduation?.deleteAfter && Date.parse(user.graduation.deleteAfter) <= Date.now())) {
+    await persistence.sessions.deleteOne({ _id: token });
+    if (cached) revokeSession(token, false);
+    return;
+  }
+  sessions.set(token, {
+    username: user.username, role: record.role, csrfToken: record.csrfToken,
+    expiresAt: record.expiresAt, createdAt: record.createdAt, credentialVersion: record.credentialVersion,
+    passwordAuthenticatedAt: record.passwordAuthenticatedAt || 0, persistent: true,
+    tempAdminUntil: user.tempAdminUntil, tempAdminPreviousRole: user.tempAdminPreviousRole,
+    email: user.email, phone: user.phone, grade: normalizeGrade(user.grade), contact: user.contact,
+    graduationDeleteAfter: user.graduation?.deleteAfter, graduationStartedAt: user.graduation?.startedAt,
+  });
+}
+
+async function reconcileSharedRealtimeSessions() {
+  const watched = [...new Set(realtimeClients().map(client => client.sessionToken))]
+    .filter(token => sessions.get(token)?.persistent);
+  if (!watched.length) return;
+  const active = await persistence.sessions.find({ _id: { $in: watched }, expires: { $gt: new Date() } })
+    .project({ _id: 1 }).toArray();
+  const found = new Set(active.map(record => record._id));
+  for (const token of watched) if (!found.has(token)) revokeSession(token, false);
+}
+
 function persistSessions() {
+  if (persistence.sessions) return sessionWrites;
   const write = sessionWrites.then(() => writeJson(SESSION_FILE, [...sessions]
     .filter(([, entry]) => entry.persistent && entry.expiresAt > Date.now())
     .map(([key, { username, role, csrfToken, credentialVersion, expiresAt, createdAt }]) =>
@@ -6424,6 +6519,7 @@ function persistSessions() {
 }
 
 async function restoreSessions() {
+  if (persistence.sessions) return;
   const [saved, users, settings, rooms] = await Promise.all([
     readJson(SESSION_FILE, []), readJson(FILES.users, []),
     readJson(FILES.settings, {}), readJson(FILES.rooms, []),
@@ -6448,10 +6544,14 @@ async function restoreSessions() {
   }
 }
 
-function revokeSession(token) {
+function revokeSession(token, persist = true) {
   const persistent = sessions.get(token)?.persistent;
   sessions.delete(token);
-  if (persistent) void persistSessions().catch(() => {});
+  let write = Promise.resolve();
+  if (persistent && persist) {
+    write = persistence.sessions ? persistence.sessions.deleteOne({ _id: token }) : persistSessions();
+    void write.catch(error => console.error("Session revocation:", safeErrorMessage(error)));
+  }
   for (const client of [...wsClients.values()]) {
     if (client.sessionToken === token) closeWs(client);
   }
@@ -6461,6 +6561,7 @@ function revokeSession(token) {
       broadcast({ type: "peer:left", peerId: id, username: client.username });
     }
   }
+  return write;
 }
 
 function closeWs(client) {
@@ -6471,9 +6572,7 @@ function closeWs(client) {
 
 async function clearSessionForRequest(req, res) {
   const token = requestSessionKey(req);
-  const persistent = sessions.get(token)?.persistent;
-  if (token) revokeSession(token);
-  if (persistent) await persistSessions();
+  if (token) await revokeSession(token);
   res.setHeader("Set-Cookie", sessionCookie("", req, 0));
 }
 
@@ -6499,7 +6598,9 @@ function kickNonShutdownUsers() {
     }
   }
 
-  if (sessionsKicked) void persistSessions().catch(() => {});
+  if (persistence.sessions) {
+    sessionWrites = sessionWrites.catch(() => {}).then(() => persistence.sessions.deleteMany({ $or: [{ usernameKey: { $nin: [...builtInManagerUsernames] } }, { role: { $nin: [...managerRoles] } }] }));
+  } else if (sessionsKicked) void persistSessions().catch(() => {});
   return { sessions: sessionsKicked, clients: clientsKicked };
 }
 
@@ -6525,7 +6626,9 @@ function kickNonOwnerFailsafeUsers() {
     }
   }
 
-  if (sessionsKicked) void persistSessions().catch(() => {});
+  if (persistence.sessions) {
+    sessionWrites = sessionWrites.catch(() => {}).then(() => persistence.sessions.deleteMany({ $or: [{ usernameKey: { $nin: [...ownerUsernames] } }, { role: { $ne: "admin" } }] }));
+  } else if (sessionsKicked) void persistSessions().catch(() => {});
   return { sessions: sessionsKicked, clients: clientsKicked };
 }
 
@@ -7772,7 +7875,7 @@ const forums = createForums({
     return {
       username, displayName: profile.displayName, grade: normalizeGrade(user.grade || profile.grade),
       customStatus: profile.customStatus, badges: profile.badges,
-      avatarUrl: profile.avatarUrl.startsWith("data:image/") ? profile.avatarUrl : "",
+      avatarUrl: sharedProfileImage(profile.avatarUrl),
     };
   },
   async sendReplyEmail(username, threadId) {
@@ -9391,6 +9494,11 @@ function normalizeOrderStatus(status) {
   const value = String(status || "").trim().toLowerCase();
   if (["pending", "paid", "cancelled", "refunded"].includes(value)) return value;
   return "pending";
+}
+
+function sharedProfileImage(value) {
+  const image = normalizeOptionalUrl(value);
+  return /^data:image\//i.test(image) ? image : "";
 }
 
 function normalizeOptionalUrl(value) {
@@ -11359,6 +11467,9 @@ async function restoreBackup(fileName, username) {
     await writeJson(file, data[key] === undefined ? fallback : data[key]);
   }
   if (data.academics) await writeJson(FILES.academics, data.academics);
+  if (data.personalNotes && Array.isArray(data.users)) {
+    await personalNotes.restoreAccounts(data.users.map(user => user.username), data.personalNotes);
+  }
   await ensureRooms();
   await ensureSettings();
   await addSystemLog("backup.restored", username, { fileName });
