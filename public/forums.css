@@ -1,0 +1,74 @@
+#forumsView [hidden] { display: none !important; }
+#forumsView { min-width: 0; }
+#forumsView > [data-forum-status]:empty { min-height: 0; margin: 0; }
+#forumsView > [data-discussion-detail],
+#forumsView .forum-list { display: grid; gap: 14px; }
+#forumsView [data-all-discussions] { justify-self: start; }
+#forumsView .forum-card,
+#forumsView :is(.forum-question, .forum-reply) {
+  min-width: 0;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: var(--ui-panel-radius, 6px);
+  padding: 16px;
+}
+#forumsView .forum-question { margin-bottom: 16px; }
+#forumsView .forum-card h3 { margin: 0 0 8px; overflow-wrap: anywhere; }
+#forumsView .forum-thread-title,
+#forumsView .forum-profile-link {
+  min-height: 0;
+  padding: 4px 0;
+  text-align: start;
+  font: inherit;
+  font-weight: 600;
+  color: var(--accent);
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#forumsView :is(.forum-thread-title, .forum-profile-link):hover { text-decoration: underline; transform: none; }
+#forumsView .forum-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 14px;
+  color: var(--muted);
+  font-size: .85rem;
+}
+#forumsView :is(.forum-tags, .forum-tag-options, .forum-reaction-actions, .forum-post-actions) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+#forumsView .forum-tags { margin-top: 10px; }
+#forumsView :is(.forum-tag, .forum-tag-choice) {
+  padding: 4px 8px;
+  color: var(--ink);
+  background: var(--surface-muted);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-size: .8rem;
+}
+#forumsView .forum-tag-choice { display: inline-flex; align-items: center; gap: 5px; min-height: 34px; cursor: pointer; }
+#forumsView .forum-tag-choice input { width: 16px; min-height: 16px; margin: 0; accent-color: var(--accent); }
+#forumsView .forum-question fieldset { padding: 8px 0; border: 0; min-width: 0; }
+#forumsView .forum-body { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; }
+#forumsView .forum-post-actions { align-items: start; margin-top: 12px; }
+#forumsView .forum-reactions summary { cursor: pointer; padding: 6px 4px; color: var(--accent); }
+#forumsView .forum-reaction-actions button[aria-pressed="true"] {
+  background: var(--accent-soft) !important;
+  border-color: var(--accent) !important;
+  color: var(--ink) !important;
+}
+#forumsView .forum-pagination { margin-top: 16px; }
+.forum-profile [data-forum-profile] { overflow-wrap: anywhere; margin-block: 12px; }
+.forum-profile-photo { width: 64px; height: 64px; object-fit: cover; border-radius: 6px; }
+@media (max-width: 600px) {
+  #forumsView .forum-card,
+  #forumsView :is(.forum-question, .forum-reply) { padding: 12px; }
+  #forumsView .forum-post-actions { flex-direction: column; }
+}

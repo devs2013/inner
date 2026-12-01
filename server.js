@@ -17,6 +17,7 @@ const protectServer = require('./lib/server-limits');
 const { WebSocketServer } = require("ws");
 const ipaddr = require("ipaddr.js");
 const createSchool = require("./lib/school");
+const createForums = require("./lib/forums");
 const createResumable = require("./lib/resumable-uploads");
 const { inspectUpload } = require("./lib/upload-scanner");
 const createUploadAlerts = require("./lib/upload-alerts");
@@ -117,6 +118,7 @@ const FILES = {
   ai: path.join(DATA_DIR, "ai.json"),
   aiSecurityFlags: path.join(DATA_DIR, "ai-security-flags.json"),
   innerDocs: path.join(DATA_DIR, "inner-docs.json"),
+  forums: path.join(DATA_DIR, "forums.json"),
   settings: path.join(DATA_DIR, "settings.json"),
   vpn: path.join(DATA_DIR, "vpn.json"),
   profiles: path.join(DATA_DIR, "profiles.json"),
@@ -366,6 +368,7 @@ async function main() {
   startWsHeartbeat();
   startOwnerCheckinScheduler();
   uploadAlerts.start();
+  forums.start();
 
   server.listen(PORT, HOST, () => {
     const scheme = server.isInnerHttps ? "https" : "http";
@@ -974,7 +977,7 @@ async function route(req, res) {
     pathname = decodeURIComponent(requestUrl.pathname);
   } catch { return text(res, 400, "Invalid request URL"); }
 
-  const appPaths = new Set(['/', '/messages', '/dms', '/secret', '/friends', '/profile', '/store', '/files', '/notes', '/google-workspace', '/google-docs', '/docs', '/slides', '/sheets', '/browser', '/chess', '/voice', '/screen', '/moderation', '/domain', '/admin', '/hmd', '/ptm']);
+  const appPaths = new Set(['/', '/messages', '/dms', '/secret', '/friends', '/profile', '/store', '/files', '/notes', '/forums', '/google-workspace', '/google-docs', '/docs', '/slides', '/sheets', '/browser', '/chess', '/voice', '/screen', '/moderation', '/domain', '/admin', '/hmd', '/ptm']);
   if ((req.method === "GET" || req.method === "HEAD") && appPaths.has(pathname)) {
     return serveStatic(req, res, path.join(PUBLIC_DIR, "index.html"));
   }
@@ -1194,6 +1197,7 @@ function getGradeProgression() {
     expire: expireUserSessions,
     cleanup: async (username) => {
       await personalNotes.removeAccount(username);
+      await forums.removeAccount(username);
       for (const key of ["profiles", "passkeyPreferences", "userPins"]) {
         const entries = await readJson(FILES[key], {}); delete entries[username]; await writeJson(FILES[key], entries);
       }
@@ -2378,6 +2382,9 @@ async function routeApi(req, res, requestUrl) {
   }
 
   if (pathname === "/api/notes") return personalNotes.handle(req, res, user.username);
+  if (pathname === "/api/forums" || pathname.startsWith("/api/forums/")) {
+    return forums.handle(req, res, requestUrl, user, shutdownSettings);
+  }
 
   if (req.method === "POST" && pathname === "/api/files/links") {
     const gate = await featureGateError(shutdownSettings, "files", user);
@@ -3861,6 +3868,7 @@ async function routeApi(req, res, requestUrl) {
     if (username.toLowerCase() === "admin2") await markDeletedDefault("admin2", user.username);
     await expireUserSessions(username);
     await personalNotes.removeAccount(username);
+    await forums.removeAccount(username);
     broadcastManagers({ type: "users:update", users: next.map(safeUser) });
     return json(res, 200, { users: next.map((entry) => safeUser(entry, user)) });
   }
@@ -7614,6 +7622,40 @@ const { normalizeSchoolLink, createPersonalNotes } = require("./lib/personal-not
 const personalNotes = createPersonalNotes({
   fileFor: (username) => path.join(DATA_DIR, "personal-notes", hashSessionValue(username.toLowerCase()) + ".json"),
   readJson, writeJson, readJsonBody, json,
+});
+
+const forums = createForums({
+  read: () => readJson(FILES.forums, []),
+  write: (threads) => writeJson(FILES.forums, threads),
+  readBody: readJsonBody,
+  json,
+  rate: consumeSecurityRate,
+  canModerate: (user, settings) => canUseModerationCapability(user, settings, "content-moderation"),
+  async getProfile(username) {
+    const [users, profiles] = await Promise.all([readJson(FILES.users, []), readJson(FILES.profiles, {})]);
+    const user = users.find((entry) => entry.username === username);
+    if (!user) return null;
+    const profile = sanitizeProfile({ ...defaultProfile(username), ...profiles[username] });
+    return {
+      username, displayName: profile.displayName, grade: normalizeGrade(user.grade || profile.grade),
+      customStatus: profile.customStatus, badges: profile.badges,
+      avatarUrl: profile.avatarUrl.startsWith("data:image/") ? profile.avatarUrl : "",
+    };
+  },
+  async sendReplyEmail(username, threadId) {
+    const users = await readJson(FILES.users, []);
+    const recipient = cleanEmailAddress(users.find((entry) => entry.username === username)?.email);
+    if (!recipient) return "skip";
+    if (!Object.values(emailProviderStatus().providers).some(Boolean)) return "retry";
+    const host = firstEnvValue("INNER_PUBLIC_URL", "PUBLIC_URL") || PUBLIC_HOST_FALLBACK;
+    const destination = new URL("/forums", host);
+    destination.searchParams.set("thread", threadId);
+    const delivered = await sendDirectEmail([recipient], "New reply in your Connectifi forum discussion",
+      "Your discussion has a new reply. Sign in to read it:\n\n" + destination.href,
+      { contactType: "noreply" });
+    return delivered ? "sent" : "retry";
+  },
+  log: (message) => console.error(message),
 });
 
 function safeFileRecord(file, viewer) {

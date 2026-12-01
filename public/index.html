@@ -22,6 +22,7 @@
     <link rel="stylesheet" href="/theme-contrast.css?v=271" />
     <link rel="stylesheet" href="/controls.css?v=271" />
     <link rel="stylesheet" href="/study-notes/notes.css?v=272" />
+    <link rel="stylesheet" href="/forums.css?v=273" />
     <link rel="stylesheet" href="/audit-finish.css?v=261" />
     <script src="/login-theme.js?v=270"></script>
   </head>
@@ -134,9 +135,6 @@
             <button class="nav-group-toggle" type="button" aria-expanded="false" aria-controls="socialNavGroup">Social<span class="nav-group-chevron" aria-hidden="true"></span></button>
             <div id="socialNavGroup" class="nav-submenu" hidden>
               <button class="nav-button" type="button" data-view="profile">Profile</button>
-              <button class="nav-button" type="button" data-view="messages">Room messages</button>
-              <button class="nav-button" type="button" data-view="dms">Direct messages</button>
-              <button id="secretNavButton" class="nav-button hidden" type="button" data-view="secret">Secret</button>
               <button class="nav-button" type="button" data-view="friends">Friends</button>
             </div>
           </section>
@@ -153,6 +151,10 @@
           <section class="nav-group" data-nav-group="communication">
             <button class="nav-group-toggle" type="button" aria-expanded="false" aria-controls="communicationNavGroup">Communication<span class="nav-group-chevron" aria-hidden="true"></span></button>
             <div id="communicationNavGroup" class="nav-submenu" hidden>
+              <button class="nav-button" type="button" data-view="messages">Room messages</button>
+              <button class="nav-button" type="button" data-view="dms">Direct messages</button>
+              <button id="secretNavButton" class="nav-button hidden" type="button" data-view="secret">Secret</button>
+              <button class="nav-button" type="button" data-view="forums">Forums</button>
               <button class="nav-button" type="button" data-view="voice">Calls</button>
               <button class="nav-button" type="button" data-view="screen">Screen share</button>
               <button id="ptmNavButton" class="nav-button hidden" type="button" data-view="ptm">Parent teacher meetings</button>
@@ -633,6 +635,56 @@
               </div>
             </aside>
           </div>
+        </section>
+
+        <section id="forumsView" class="view" aria-labelledby="forumsHeading">
+          <div class="section-header">
+            <div>
+              <h2 id="forumsHeading">Forums</h2>
+              <p>Ask the school a question or help someone with a reply.</p>
+            </div>
+            <button class="primary-button" type="button" data-ask>Ask a question</button>
+          </div>
+          <p data-forum-status class="panel-note" role="status" aria-live="polite"></p>
+          <form class="panel-form forum-question" data-question hidden>
+            <label>Title<input name="title" required maxlength="140" /></label>
+            <label>Question<textarea name="body" required rows="5" maxlength="4000"></textarea></label>
+              <div data-emoji-picker></div>
+            <fieldset><legend>Tags <span class="panel-note">(up to 3)</span></legend><div data-tags class="forum-tag-options"></div></fieldset>
+            <label class="switch-row"><input name="anonymous" type="checkbox" /><span>Post anonymously</span></label>
+            <label class="switch-row"><input name="emailReplies" type="checkbox" checked /><span>Email me about replies</span></label>
+            <div class="button-row">
+              <button class="primary-button" type="submit">Post question</button>
+              <button class="secondary-button" type="button" data-cancel-question>Cancel</button>
+            </div>
+          </form>
+          <div data-discussions>
+            <div data-forum-list class="forum-list"></div>
+            <nav class="button-row forum-pagination" aria-label="Forum pages" hidden>
+              <button class="secondary-button" type="button" data-previous>Previous</button>
+              <span data-page></span>
+              <button class="secondary-button" type="button" data-next>Next</button>
+            </nav>
+          </div>
+          <section data-discussion-detail hidden aria-label="Discussion">
+            <button class="secondary-button compact-button" type="button" data-all-discussions>All discussions</button>
+            <div data-thread></div>
+            <section aria-labelledby="forumRepliesHeading">
+              <h3 id="forumRepliesHeading">Replies</h3>
+              <div data-replies class="forum-list"></div>
+            </section>
+            <form data-reply class="panel-form forum-reply">
+              <label>Your reply<textarea name="body" required rows="4" maxlength="3000"></textarea></label>
+              <div data-emoji-picker></div>
+              <label class="switch-row"><input name="anonymous" type="checkbox" /><span>Reply anonymously</span></label>
+              <button class="primary-button" type="submit">Post reply</button>
+            </form>
+          </section>
+          <dialog class="school-dialog forum-profile" aria-labelledby="forumProfileHeading">
+            <h2 id="forumProfileHeading">Profile</h2>
+            <div data-forum-profile></div>
+            <form method="dialog"><button class="secondary-button">Close profile</button></form>
+          </dialog>
         </section>
 
         <section id="notesView" class="view" aria-labelledby="notesHeading">
@@ -1292,7 +1344,7 @@
     <script src="/i18n.js?v=246" defer></script>
     <script src="/grade-utils.js?v=248" defer></script>
     <script src="/photo-palette.js?v=259" defer></script>
-    <script src="/app.js?v=272" defer></script>
+    <script src="/app.js?v=273" defer></script>
     <script src="/passkeys.js?v=270" defer></script>
     <script src="/google-login.js?v=265" defer></script>
     <script src="/grade-progression.js?v=252" defer></script>
@@ -1305,6 +1357,7 @@
     <script src="/study-notes/core.js?v=260" defer></script>
     <script src="/study-notes/notes.js?v=270" defer></script>
     <script src="/personal-notes.js?v=272" defer></script>
+    <script src="/forums.js?v=273" defer></script>
     <script src="/force-logout.js?v=connectifi-210-dm-recovery" defer></script>
   </body>
 </html>

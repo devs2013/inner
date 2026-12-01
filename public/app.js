@@ -156,6 +156,7 @@ const viewRoutes = {
   store: "/store",
   files: "/files",
   notes: "/notes",
+  forums: "/forums",
   browser: "/browser",
   chess: "/chess",
   voice: "/voice",
@@ -1568,6 +1569,7 @@ async function hydrateAdminState() {
 function showLogin(message = "", options = {}) {
   state.loggedIn = false;
   window.ConnectifiPersonalNotes?.signOut();
+  window.ConnectifiForums?.signOut();
   els.profileThemePhotoStatus.textContent = "";
   state.appearanceDraft = null;
   ++stickerLibraryRequest;
@@ -1618,6 +1620,7 @@ function showView(viewName, options = {}) {
   state.activeView = viewName;
   if (viewName === 'chess') renderGames();
   if (viewName === "notes") void window.ConnectifiPersonalNotes?.load();
+  if (viewName === "forums") void window.ConnectifiForums?.open();
   if (viewName === "friends") loadFriendCandidates({ silent: true });
   if (viewName === "voice" && state.user) renderVoice();
   saveUiState();
