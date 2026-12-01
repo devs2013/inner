@@ -13,19 +13,11 @@
         <h2 id="studyNotesHeading">Study notes</h2>
         <button type="button" class="secondary-button" data-close>Close</button>
       </header>
-      <p class="study-notes-intro">Choose a PPTX, text-based PDF, DOCX, TXT, Markdown or CSV. Connectifi reads the text on your device.</p>
       <div class="study-notes-controls">
         <label>Choose a document<input type="file" accept=".pptx,.pdf,.docx,.txt,.md,.csv" data-file></label>
-        <label data-note-detail>Detail
-          <select data-detail><option value="brief">Brief</option><option value="standard" selected>Standard</option><option value="detailed">Detailed</option></select>
-        </label>
       </div>
-      <p class="panel-note">Up to 25 MB and 100 pages, slides or sections. Use documents with selectable text.</p>
-      <div class="button-row study-notes-actions">
-        <button type="button" class="primary-button" data-make>Create notes</button>
-        <button type="button" class="secondary-button" data-play>Play Recall Run</button>
-        <button type="button" class="secondary-button" data-stop hidden>Stop</button>
-      </div>
+      <p class="panel-note">PPTX, text-based PDF, DOCX, TXT, Markdown or CSV, up to 25 MB.</p>
+      <button type="button" class="secondary-button" data-stop hidden>Stop</button>
       <div class="study-notes-progress">
         <progress max="1" value="0" aria-label="Document progress"></progress>
         <p role="status" data-status>Choose a document to begin.</p>
@@ -33,23 +25,19 @@
       <div class="study-notes-results-heading">
         <h3 data-source>No document selected</h3>
         <div class="button-row" data-note-actions>
-          <button type="button" class="secondary-button" data-copy>Copy notes</button>
-          <button type="button" class="primary-button" data-use>Use in Notes</button>
-          <button type="button" class="secondary-button" data-save>Download notes</button>
+          <button type="button" class="primary-button" data-save>Save to Notes</button>
         </div>
       </div>
       <div class="study-notes-results" data-results></div>
       <section class="study-notes-card recall-game" aria-label="Recall Run" data-game hidden></section>`;
 
     const get = selector => dialog.querySelector(selector);
-    const picker = get("[data-file]"), detail = get("[data-detail]");
-    const make = get("[data-make]"), play = get("[data-play]"), stop = get("[data-stop]");
-    const copy = get("[data-copy]"), use = get("[data-use]"), save = get("[data-save]");
+    const picker = get("[data-file]"), stop = get("[data-stop]"), save = get("[data-save]");
     const status = get("[data-status]"), progress = get("progress"), results = get("[data-results]");
     const game = get("[data-game]");
-    let generation = 0, closed = false, busy = false;
+    let generation = 0, closed = false, busy = false, saving = false;
     let extractWorker = null, download = null, timer = null;
-    let chosen = null, units = [], notes = [], name = "";
+    let units = [], notes = [], name = "";
 
     if (mode === "game") get("#studyNotesHeading").textContent = "Recall Run";
 
@@ -59,9 +47,8 @@
       else { progress.max = total; progress.value = done; }
     }
     function buttons() {
-      make.disabled = play.disabled = busy || (!chosen && !units.length);
-      picker.disabled = detail.disabled = busy;
-      copy.disabled = use.disabled = save.disabled = busy || !notes.length;
+      picker.disabled = busy || saving;
+      save.disabled = busy || saving || !notes.length;
       stop.hidden = !busy;
     }
     const valid = token => !closed && token === generation && state.loggedIn;
@@ -86,15 +73,8 @@
       clearTimeout(timer);
       timer = setTimeout(() => { if (valid(token)) stopWork(message); }, 45000);
     }
-    function showMode(next) {
-      mode = next;
-      game.hidden = next !== "game";
-      results.hidden = get("[data-note-actions]").hidden = get("[data-note-detail]").hidden = next === "game";
-      get("#studyNotesHeading").textContent = next === "game" ? "Recall Run" : "Study notes";
-    }
     function createNotes() {
-      showMode("notes");
-      notes = core.makeSourceNotes(units, detail.value);
+      notes = core.makeSourceNotes(units);
       results.replaceChildren();
       for (const note of notes) {
         const card = document.createElement("article");
@@ -104,13 +84,11 @@
         for (const point of note.bullets) points.append(element("li", point));
         card.append(heading, points);
         if (note.terms.length) card.append(element("p", "Key terms: " + note.terms.join(", "), "panel-note"));
-        card.append(sourceDetails(note.text));
         results.append(card);
       }
       finish(notes.length + (notes.length === 1 ? " source section ready." : " source sections ready."));
     }
     function startGame(focus = true) {
-      showMode("game");
       const rounds = core.makeRecallRounds(units);
       game.replaceChildren();
       if (!rounds.length) {
@@ -187,7 +165,6 @@
       notes = [];
       game.replaceChildren();
       results.replaceChildren();
-      chosen = file;
       name = file.name;
       get("[data-source]").textContent = name;
       const token = generation;
@@ -222,13 +199,13 @@
       busy = true;
       buttons();
       download = new AbortController();
-      watchdog(token, "Download stopped after 45 seconds. You can choose a local copy instead.");
+      watchdog(token, "Opening the document took too long. Try again or choose another file.");
       try {
         core.validateFile(file.originalName, Number(file.size));
         const response = await fetch("/api/files/" + encodeURIComponent(file.id) + "/download", {
           credentials: "same-origin", redirect: "error", signal: download.signal,
         });
-        if (!response.ok) throw new Error(response.status === 403 ? "You no longer have access to this file." : "This file could not be downloaded.");
+        if (!response.ok) throw new Error(response.status === 403 ? "You no longer have access to this file." : "This document could not be opened.");
         const reader = response.body.getReader(), chunks = [];
         let size = 0;
         while (true) {
@@ -241,13 +218,6 @@
         if (valid(token)) await extract(new File(chunks, file.originalName));
       } catch (error) { if (valid(token)) stopWork(error.message || "Could not open this file."); }
     }
-    function selectMode(next) {
-      showMode(next);
-      if (units.length) {
-        if (next === "game") startGame(); else createNotes();
-      } else if (chosen) void extract(chosen);
-    }
-
     const close = () => dialog.close();
     active = { close };
     get("[data-close]").onclick = close;
@@ -255,25 +225,23 @@
     picker.onchange = () => {
       if (picker.files[0]) void extract(picker.files[0]);
     };
-    make.onclick = () => selectMode("notes");
-    play.onclick = () => selectMode("game");
-    detail.onchange = () => { if (units.length) createNotes(); };
-    copy.onclick = async () => {
-      try { await navigator.clipboard.writeText(core.exportNotes(name, notes)); setStatus("Notes copied.", 1); }
-      catch { setStatus("Clipboard access is unavailable. Use Download notes instead.", 1); }
-    };
-    use.onclick = async () => {
-      const saved = await window.ConnectifiPersonalNotes?.useGenerated(name, core.exportNotes(name, notes));
-      if (saved) { close(); document.querySelector("#notesView [name=noteTitle]")?.focus(); }
-      else setStatus("Your notes are still available to copy or download.", 1);
-    };
-    save.onclick = () => {
-      const url = URL.createObjectURL(new Blob([core.exportNotes(name, notes)], { type: "text/plain;charset=utf-8" }));
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = (name.replace(/\.[^.]+$/, "") || "document") + "-notes.txt";
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    save.onclick = async () => {
+      if (busy || saving || !notes.length) return;
+      const token = generation;
+      saving = true;
+      buttons();
+      setStatus("Saving notes…", 1);
+      try {
+        const saved = await window.ConnectifiPersonalNotes.saveGenerated(name, core.exportNotes(name, notes));
+        if (!saved || !valid(token)) return;
+        close();
+        showView("notes");
+      } catch (error) {
+        if (valid(token)) setStatus(error.message || "Could not save notes. Try again.", 1);
+      } finally {
+        saving = false;
+        if (valid(token)) buttons();
+      }
     };
     const observer = new MutationObserver(() => {
       if (!state.loggedIn || document.getElementById("appView").classList.contains("hidden")) close();
@@ -287,7 +255,8 @@
       if (active?.close === close) active = null;
     }, { once: true });
     document.body.append(dialog);
-    showMode(mode);
+    game.hidden = mode !== "game";
+    results.hidden = get("[data-note-actions]").hidden = mode === "game";
     dialog.showModal();
     buttons();
     if (record) void readStoredFile(record);

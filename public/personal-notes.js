@@ -120,16 +120,31 @@
   window.ConnectifiPersonalNotes = {
     load,
     signOut() { void load(); },
-    async useGenerated(name, text) {
-      if (!loaded) await load();
-      if (!loaded || !canReplace()) return false;
-      showView("notes");
-      choose(null);
-      title.value = name.slice(0, 120);
-      content.value = text.slice(0, 40000);
-      status.textContent = text.length > 40000 ? "Draft limited to 40,000 characters. Download to keep the full result." : "Draft ready. Choose Save note to keep it.";
-      title.focus();
-      return true;
+    async saveGenerated(name, text) {
+      const current = account();
+      if (!current) return false;
+      if (busy) throw new Error("Notes are busy. Try again in a moment.");
+      busy = true;
+      updateControls();
+      try {
+        const data = await api("/api/notes", {
+          method: "POST",
+          json: { title: name.slice(0, 120), content: text.slice(0, 40000) },
+        });
+        if (current !== account()) return false;
+        const keepDraft = identity === current && loaded && dirty();
+        identity = current;
+        notes = data.notes;
+        loaded = true;
+        if (keepDraft) renderList();
+        else choose(data.note);
+        status.textContent = text.length > 40000
+          ? "Study notes saved. They reached the 40,000-character limit."
+          : "Study notes saved.";
+        return true;
+      } finally {
+        if (current === account()) { busy = false; updateControls(); }
+      }
     },
   };
   updateControls();
