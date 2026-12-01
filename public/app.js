@@ -156,6 +156,7 @@ const viewRoutes = {
   store: "/store",
   files: "/files",
   notes: "/notes",
+  academics: "/academics",
   forums: "/forums",
   browser: "/browser",
   chess: "/chess",
@@ -1679,6 +1680,7 @@ function showLogin(message = "", options = {}) {
   state.loggedIn = false;
   window.ConnectifiPersonalNotes?.signOut();
   window.ConnectifiForums?.signOut();
+  window.ConnectifiAcademics?.clear();
   els.profileThemePhotoStatus.textContent = "";
   state.appearanceDraft = null;
   ++stickerLibraryRequest;
@@ -1729,6 +1731,7 @@ function showView(viewName, options = {}) {
   state.activeView = viewName;
   if (viewName === 'chess') renderGames();
   if (viewName === "notes") void window.ConnectifiPersonalNotes?.load();
+  if (viewName === "academics") void window.ConnectifiAcademics?.refresh();
   if (viewName === "forums") void window.ConnectifiForums?.open();
   if (viewName === "friends") loadFriendCandidates({ silent: true });
   if (viewName === "voice" && state.user) renderVoice();
@@ -4010,7 +4013,15 @@ function handleSocketMessage(message) {
   }
 
   if (message.type === "rooms:update") {
+    const previous = new Set(state.rooms.map(room => room.id));
     state.rooms = message.rooms || state.rooms;
+    const current = new Set(state.rooms.map(room => room.id));
+    state.messages = state.messages.filter(entry => current.has(entry.roomId || "main"));
+    if (!current.has(state.selectedRoomId)) state.selectedRoomId = "main";
+    if (state.rooms.some(room => room.academicRoom && !previous.has(room.id))) {
+      refreshStateFromServer().catch(() => {});
+    }
+    renderMessages();
     renderRooms();
     renderRoomManager();
     renderAnnouncements();

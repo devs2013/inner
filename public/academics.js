@@ -1,0 +1,155 @@
+(() => {
+  const root = document.getElementById("academicPanel");
+  const notice = root.querySelector("[role=status]");
+  const body = root.querySelector("[data-academic-content]");
+  let generation = 0;
+  const make = (tag, text) => {
+    const element = document.createElement(tag);
+    if (text) element.textContent = text;
+    return element;
+  };
+  const label = (title, field) => {
+    const element = make("label", title);
+    element.append(field);
+    return element;
+  };
+  function select(name, options, prompt) {
+    const field = make("select");
+    field.name = name;
+    field.required = Boolean(prompt);
+    if (prompt) field.add(new Option(prompt, ""));
+    options.forEach(([value, text]) => field.add(new Option(text, value)));
+    return field;
+  }
+  function input(name, maxLength) {
+    const field = make("input");
+    field.name = name;
+    field.required = true;
+    field.maxLength = maxLength;
+    return field;
+  }
+  function form(action, title, fields, buttonText, values = data => Object.fromEntries(data)) {
+    const element = make("form");
+    element.className = "panel-form";
+    const submit = make("button", buttonText);
+    submit.type = "submit";
+    submit.className = "primary-button";
+    element.append(make("h3", title), ...fields, submit);
+    element.addEventListener("submit", async event => {
+      event.preventDefault();
+      const username = state.user?.username;
+      submit.disabled = true;
+      notice.textContent = "";
+      try {
+        await api("/api/academics/" + action, { method: "POST", json: values(new FormData(element)) });
+        if (state.loggedIn && state.user?.username === username) await refresh("Saved.");
+      } catch (error) {
+        if (state.loggedIn && state.user?.username === username) notice.textContent = error.message;
+      } finally { submit.disabled = false; }
+    });
+    return element;
+  }
+
+  function renderStudent(view) {
+    if (view.required) {
+      const title = view.required === 2 ? "Choose two different languages" : "Choose one language";
+      const options = view.languageRooms.map(room => [room.id, room.name]);
+      if (view.choices.length) {
+        body.append(make("h3", "Your language batches"), make("p", view.choices.map(id => options.find(([key]) => key === id)?.[1]).filter(Boolean).join(" · ")),
+          make("p", "Ask an admin if you need to change a batch."));
+      } else if (new Set(view.languageRooms.map(room => room.language)).size >= view.required) {
+        const fields = Array.from({ length: view.required }, (_, index) =>
+          label("Language and batch " + (index + 1), select("rooms", options, "Select a language and batch")));
+        body.append(form("choices", title, fields, "Save language choices", data => ({ rooms: data.getAll("rooms") })));
+      } else body.append(make("p", "Your school has not set up language choices for your grade yet."));
+    }
+    if (view.teachers.length) {
+      body.append(make("h3", "Your teachers"));
+      const list = make("ul");
+      view.teachers.forEach(entry => list.append(make("li", entry.subject + " · " + entry.teacher)));
+      body.append(list);
+    }
+    const pending = view.teachers.filter(entry => !view.submitted.includes(entry.id));
+    if (pending.length) {
+      const comment = make("textarea");
+      comment.name = "comment";
+      comment.maxLength = 2000;
+      body.append(form("feedback", "Teacher feedback", [
+        make("p", "School admins review this feedback. Leave names and identifying details out of comments."),
+        label("Teacher and subject", select("assignment", pending.map(entry => [entry.id, entry.subject + " · " + entry.teacher]), "Choose a teacher")),
+        label("Rating", select("rating", [1, 2, 3, 4, 5].map(value => [value, value + " out of 5"]), "Choose a rating")),
+        label("Comment (optional)", comment),
+      ], "Send feedback"));
+    }
+  }
+
+  function renderAdmin(view) {
+    const gradeOptions = [6, 7, 8].map(grade => [grade, "Grade " + grade]);
+    const grades = () => select("grade", gradeOptions);
+    const count = input("batches", 2);
+    count.type = "number";
+    count.min = 0;
+    count.max = 20;
+    const rooms = view.sections.map(section => ["academic-class-" + section.toLowerCase(), "Class " + section])
+      .concat(view.languageRooms.map(room => [room.id, room.name]));
+    const teacher = select("teacher", [["", "Remove assignment"], ...view.teachers.map(username => [username, username])], "Choose a teacher");
+    teacher.options[1].value = "remove";
+    body.append(form("language", "Language batches", [
+      label("Grade", grades()), label("Language", input("language", 40)), label("Number of batches", count),
+      make("p", "Enter zero to close a language with no active students or teacher assignments."),
+    ], "Save batches"));
+    const languages = make("ul");
+    view.languages.forEach(entry => languages.append(make("li", "Grade " + entry.grade + " · " + entry.language + " · " + entry.batches + " batches")));
+    if (languages.children.length) body.append(languages);
+    body.append(form("assignment", "Assign a teacher", [
+      label("Class or batch", select("room", rooms, "Choose a class or batch")),
+      label("Subject", input("subject", 60)), label("Teacher", teacher),
+    ], "Save assignment", data => ({ ...Object.fromEntries(data), teacher: data.get("teacher") === "remove" ? "" : data.get("teacher") })));
+    if (view.assignments.length) {
+      const list = make("ul");
+      view.assignments.forEach(entry => list.append(make("li", (rooms.find(([id]) => id === entry.room)?.[1] || "Class") + " · " + entry.subject + " · " + entry.teacher)));
+      body.append(list);
+    }
+    body.append(form("reset", "Reset a student’s language choices", [
+      label("Grade", grades()), label("Student username", input("student", 32)),
+    ], "Reset choices"));
+    if (view.feedback.length) {
+      const panel = make("details");
+      panel.append(make("summary", "Teacher feedback (" + view.feedback.length + ")"));
+      for (const entry of [...view.feedback].reverse()) {
+        panel.append(make("h4", entry.teacher + " · " + entry.subject + " · " + entry.rating + "/5"),
+          make("p", entry.comment || "No written comment"));
+      }
+      body.append(panel);
+    }
+  }
+
+  async function refresh(message = "") {
+    const request = ++generation;
+    const username = state.user?.username;
+    if (!state.loggedIn || !username) return;
+    root.hidden = false;
+    try {
+      const data = await api("/api/academics");
+      if (request !== generation || !state.loggedIn || state.user?.username !== username) return;
+      body.replaceChildren();
+      if (data.admin) renderAdmin(data.admin);
+      else if (data.student) renderStudent(data.student);
+      else if (data.staff) {
+        const list = make("ul");
+        data.staff.forEach(entry => list.append(make("li", entry.roomName + " · " + entry.subject)));
+        body.append(list);
+      }
+      root.hidden = !body.children.length;
+      notice.textContent = message;
+    } catch (error) {
+      if (request === generation && state.loggedIn && state.user?.username === username) notice.textContent = error.message;
+    }
+  }
+  window.ConnectifiAcademics = { refresh, clear() {
+    ++generation;
+    body.replaceChildren();
+    notice.textContent = "";
+    root.hidden = true;
+  } };
+})();

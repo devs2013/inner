@@ -156,6 +156,7 @@
             <div id="workNavGroup" class="nav-submenu" hidden>
               <button class="nav-button" type="button" data-view="files">Files</button>
               <button class="nav-button" type="button" data-view="notes">Notes</button>
+              <button class="nav-button" type="button" data-view="academics">Academics</button>
               <button class="nav-button" type="button" data-view="browser">Browser</button>
             </div>
           </section>
@@ -699,6 +700,13 @@
           </dialog>
         </section>
 
+        <section id="academicsView" class="view">
+          <header class="section-header"><h2>Academics</h2></header>
+          <div id="academicPanel" hidden>
+            <p class="inline-status" role="status" aria-live="polite"></p>
+            <div class="school-workspace" data-academic-content></div>
+          </div>
+        </section>
         <section id="notesView" class="view" aria-labelledby="notesHeading">
           <div class="section-header">
             <div>
@@ -1356,14 +1364,15 @@
     <script src="/i18n.js?v=246" defer></script>
     <script src="/grade-utils.js?v=248" defer></script>
     <script src="/photo-palette.js?v=259" defer></script>
-    <script src="/app.js?v=274" defer></script>
+    <script src="/app.js?v=275" defer></script>
+    <script src="/academics.js?v=275" defer></script>
     <script src="/passkeys.js?v=270" defer></script>
     <script src="/google-login.js?v=265" defer></script>
     <script src="/grade-progression.js?v=252" defer></script>
     <script src="/connections.js?v=248" defer></script>
     <script src="/announcement-composer.js?v=247" defer></script>
     <script src="/resumable-uploads.js?v=272" defer></script>
-    <script src="/questionnaires.js?v=connectifi-252-sender-class" defer></script>
+    <script src="/questionnaires.js?v=275" defer></script>
     <script src="/school.js?v=272" defer></script>
     <script src="/student-contacts.js?v=263" defer></script>
     <script src="/study-notes/core.js?v=260" defer></script>

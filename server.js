@@ -18,6 +18,7 @@ const { WebSocketServer } = require("ws");
 const ipaddr = require("ipaddr.js");
 const createSchool = require("./lib/school");
 const createForums = require("./lib/forums");
+const academic = require("./lib/academics");
 const { createSignupEmail, normalizeSignupEmail } = require("./lib/signup-email");
 const createResumable = require("./lib/resumable-uploads");
 const { inspectUpload } = require("./lib/upload-scanner");
@@ -122,6 +123,7 @@ const FILES = {
   reports: path.join(DATA_DIR, "reports.json"),
   attendance: path.join(DATA_DIR, "attendance.json"),
   questionnaires: path.join(DATA_DIR, "questionnaires.json"),
+  academics: path.join(DATA_DIR, "academics.json"),
   readReceipts: path.join(DATA_DIR, "read-receipts.json"),
   moderationLogs: path.join(DATA_DIR, "moderation-logs.json"),
   logs: path.join(DATA_DIR, "logs.json"),
@@ -973,7 +975,7 @@ async function route(req, res) {
     pathname = decodeURIComponent(requestUrl.pathname);
   } catch { return text(res, 400, "Invalid request URL"); }
 
-  const appPaths = new Set(['/', '/messages', '/dms', '/secret', '/friends', '/profile', '/store', '/files', '/notes', '/forums', '/google-workspace', '/google-docs', '/docs', '/slides', '/sheets', '/browser', '/chess', '/voice', '/screen', '/moderation', '/domain', '/admin', '/hmd', '/ptm']);
+  const appPaths = new Set(['/', '/messages', '/dms', '/secret', '/friends', '/profile', '/store', '/files', '/notes', '/forums', '/academics', '/google-workspace', '/google-docs', '/docs', '/slides', '/sheets', '/browser', '/chess', '/voice', '/screen', '/moderation', '/domain', '/admin', '/hmd', '/ptm']);
   if ((req.method === "GET" || req.method === "HEAD") && appPaths.has(pathname)) {
     return serveStatic(req, res, path.join(PUBLIC_DIR, "index.html"));
   }
@@ -1194,6 +1196,7 @@ function getGradeProgression() {
     cleanup: async (username) => {
       await personalNotes.removeAccount(username);
       await forums.removeAccount(username);
+      await academics.removeAccount(username);
       for (const key of ["profiles", "passkeyPreferences", "userPins"]) {
         const entries = await readJson(FILES[key], {}); delete entries[username]; await writeJson(FILES[key], entries);
       }
@@ -2019,7 +2022,7 @@ async function routeApi(req, res, requestUrl) {
       readJson(FILES.innerDocs, []),
       readJson(FILES.vpn, {}),
       readJson(FILES.users, []),
-      canManage(user) && !fastState ? listBackups() : [],
+      canOwn(user) && !fastState ? listBackups() : [],
       readJson(FILES.profiles, {}),
       readJson(FILES.friends, { requests: [], friendships: [] }),
       readJson(FILES.invites, []),
@@ -2101,6 +2104,13 @@ async function routeApi(req, res, requestUrl) {
       announcements: safeAnnouncements(announcements, user, rooms),
       presence: presenceList(profiles, user, users, friends),
     });
+  }
+
+  if (pathname === "/api/academics" || pathname.startsWith("/api/academics/")) {
+    if (req.method === "POST" && !consumeSecurityRate("academic:" + user.username, 45, 60000)) {
+      return json(res, 429, { error: "Too many changes. Try again in a minute." });
+    }
+    return academics.handle(req, res, pathname, user);
   }
 
   if (pathname === "/api/questionnaires" || /^\/api\/questionnaires\/[^/]+\/(responses|drafts|close)$/.test(pathname)) {
@@ -3166,6 +3176,7 @@ async function routeApi(req, res, requestUrl) {
     const index = rooms.findIndex((entry) => entry.id === id);
     if (index === -1) return json(res, 404, { error: "Room not found" });
     const previous = rooms[index];
+    if (previous.academicRoom) return json(res, 403, { error: "Manage this room in Academics" });
     rooms[index] = sanitizeRoom({
       ...previous,
       name: String(body.name || previous.name || "Room").trim().slice(0, 80),
@@ -3196,6 +3207,7 @@ async function routeApi(req, res, requestUrl) {
     const rooms = await readJson(FILES.rooms, []);
     const room = rooms.find((entry) => entry.id === roomId);
     if (!room) return json(res, 404, { error: "Room not found" });
+    if (room.academicRoom) return json(res, 403, { error: "Manage this room in Academics" });
     const invites = await readJson(FILES.invites, []);
     const requestedCode = String(body.code || "").trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40);
     if (requestedCode && requestedCode.length < 4) return json(res, 400, { error: "Invite code must be at least 4 characters" });
@@ -3230,6 +3242,7 @@ async function routeApi(req, res, requestUrl) {
     const rooms = await readJson(FILES.rooms, []);
     const room = rooms.find((entry) => entry.id === invite.roomId);
     if (!room) return json(res, 404, { error: "Room not found" });
+    if (room.academicRoom) return json(res, 403, { error: "Manage this room in Academics" });
     if (!Array.isArray(room.allowedUsers)) room.allowedUsers = [];
     if (!room.allowedUsers.includes(user.username)) room.allowedUsers.push(user.username);
     if (!Array.isArray(invite.uses)) invite.uses = [];
@@ -3246,7 +3259,10 @@ async function routeApi(req, res, requestUrl) {
     const rooms = await readJson(FILES.rooms, []);
     const room = rooms.find((entry) => entry.id === roomId);
     if (!room) return json(res, 404, { error: "Room not found" });
-    if (!room.passwordHash) return json(res, 200, { room: safeRoom(room), rooms: safeRooms(rooms) });
+    if (!room.passwordHash) {
+      if (!canAccessRoom(room, user)) return json(res, 403, { error: "Room access required" });
+      return json(res, 200, { room: safeRoom(room), rooms: safeRoomsForUser(rooms, user) });
+    }
     if (!(await verifyPasswordAsync(password, room.passwordHash))) return json(res, 403, { error: "Room password is incorrect" });
     if (!Array.isArray(room.allowedUsers)) room.allowedUsers = [];
     if (!room.allowedUsers.includes(user.username)) room.allowedUsers.push(user.username);
@@ -3264,6 +3280,7 @@ async function routeApi(req, res, requestUrl) {
     const rooms = await readJson(FILES.rooms, []);
     const room = rooms.find((entry) => entry.id === id);
     if (!room) return json(res, 404, { error: "Room not found" });
+    if (room.academicRoom) return json(res, 403, { error: "Manage this room in Academics" });
 
     const nextRooms = rooms.filter((entry) => entry.id !== id);
     const messages = await readJson(FILES.messages, []);
@@ -3600,20 +3617,20 @@ async function routeApi(req, res, requestUrl) {
   }
 
   if (req.method === "GET" && pathname === "/api/backups") {
-    if (!canManage(user)) return json(res, 403, { error: "Admin access required" });
+    if (!canOwn(user)) return json(res, 403, { error: "Owner access required for backups" });
     return json(res, 200, { backups: await listBackups() });
   }
 
   if (req.method === "POST" && pathname === "/api/backups") {
-    if (!canManage(user)) return json(res, 403, { error: "Admin access required" });
+    if (!canOwn(user)) return json(res, 403, { error: "Owner access required for backups" });
     const backup = await createBackup(user.username);
     const backups = await listBackups();
-    broadcastManagers({ type: "backups:update", backups });
+    for (const client of realtimeClients()) if (canOwn(client)) deliverRealtime(client, { type: "backups:update", backups });
     return json(res, 201, { backup, backups });
   }
 
   if (req.method === "POST" && pathname === "/api/backups/restore") {
-    if (!canManage(user)) return json(res, 403, { error: "Admin access required" });
+    if (!canOwn(user)) return json(res, 403, { error: "Owner access required for backups" });
     const body = await readJsonBody(req);
     const fileName = sanitizeBackupName(body.fileName || "");
     if (!fileName) return json(res, 400, { error: "Choose a backup to restore" });
@@ -3623,24 +3640,24 @@ async function routeApi(req, res, requestUrl) {
     sessions.clear();
     await persistSessions();
     broadcast({ type: "force:logout", reason: "Backup restored. Sign in again." });
-    broadcastManagers({ type: "backups:update", backups });
+    for (const client of realtimeClients()) if (canOwn(client)) deliverRealtime(client, { type: "backups:update", backups });
     return json(res, 200, { ok: true, restored, backups });
   }
 
   if (req.method === "GET" && pathname.startsWith("/api/backups/")) {
-    if (!canManage(user)) return json(res, 403, { error: "Admin access required" });
+    if (!canOwn(user)) return json(res, 403, { error: "Owner access required for backups" });
     const fileName = sanitizeBackupName(pathname.split("/").pop() || "");
     if (!fileName) return json(res, 400, { error: "Bad backup name" });
     return serveBackup(res, fileName);
   }
 
   if (req.method === "DELETE" && pathname.startsWith("/api/backups/")) {
-    if (!canManage(user)) return json(res, 403, { error: "Admin access required" });
+    if (!canOwn(user)) return json(res, 403, { error: "Owner access required for backups" });
     const fileName = sanitizeBackupName(pathname.split("/").pop() || "");
     if (!fileName) return json(res, 400, { error: "Bad backup name" });
     await fsp.rm(path.join(BACKUP_DIR, fileName), { force: true });
     const backups = await listBackups();
-    broadcastManagers({ type: "backups:update", backups });
+    for (const client of realtimeClients()) if (canOwn(client)) deliverRealtime(client, { type: "backups:update", backups });
     return json(res, 200, { backups });
   }
 
@@ -3978,6 +3995,7 @@ async function routeApi(req, res, requestUrl) {
     await expireUserSessions(username);
     await personalNotes.removeAccount(username);
     await forums.removeAccount(username);
+    await academics.removeAccount(username);
     broadcastManagers({ type: "users:update", users: next.map(safeUser) });
     return json(res, 200, { users: next.map((entry) => safeUser(entry, user)) });
   }
@@ -6246,8 +6264,8 @@ async function broadcastProfileUpdate(profiles, users) {
 }
 
 function broadcastRoomsUpdate(rooms) {
-  for (const client of wsClients.values()) {
-    sendWs(client, {
+  for (const client of realtimeClients()) {
+    deliverRealtime(client, {
       type: "rooms:update",
       rooms: safeRoomsForUser(rooms, client),
     });
@@ -7336,6 +7354,12 @@ function persistentLoginReason(user, settings, rooms = []) {
 
 function canAccessRoom(room, user) {
   if (!room || !user) return false;
+  if (room.academicRoom) {
+    if (canManage(user)) return true;
+    if (isAcademicTeacher(user)) return room.moderators.includes(user.username);
+    return isAcademicStudent(user) && gradeSelectionMatches(room.academicGrade, normalizeGrade(user.grade)) &&
+      room.allowedUsers.includes(user.username);
+  }
   if (room.id === "main" || canManage(user) || canModerate(user)) return true;
   if (classRoomGrade(room)) return gradeSelectionMatches(classRoomGrade(room), normalizeGrade(user.grade));
   if (room.passwordHash && !normalizeUsernameList(room.allowedUsers).includes(user.username)) return false;
@@ -10985,7 +11009,44 @@ function safeErrorMessage(error) {
   return redactSensitiveText(error && (error.stack || error.message) || String(error || "Unknown error")).slice(0, 2000);
 }
 
+function isAcademicStudent(user) {
+  return Boolean(user && effectiveRole(user) === "member");
+}
+
+function isAcademicTeacher(user) {
+  return Boolean(user && effectiveRole(user) === "moderator");
+}
+
+const academics = academic.createAcademics({
+  read: () => readJson(FILES.academics, {}),
+  async write({ revision, ...value }) {
+    if (!persistence.ready) return writeLocalJson(FILES.academics, value);
+    const data = { ...value, revision: crypto.randomUUID() };
+    const filter = { _id: "academics", "data.revision": revision || { $exists: false } };
+    try {
+      const result = await persistence.json.updateOne(filter, { $set: { data, updatedAt: new Date() } }, { upsert: !revision });
+      return result.matchedCount === 1 || result.upsertedCount === 1;
+    } catch (error) {
+      if (error.code === 11000) return false;
+      throw error;
+    }
+  },
+  users: () => readJson(FILES.users, []),
+  json, readBody: readJsonBody, manage: user => canManage(user) && effectiveRole(user) === "admin",
+  isStudent: isAcademicStudent, isTeacher: isAcademicTeacher,
+  changed: async () => broadcastRoomsUpdate(await readJson(FILES.rooms, [])),
+});
+
 async function readJson(file, fallback) {
+  if (file !== FILES.rooms) return readStoredJson(file, fallback);
+  const [rooms, users, settings] = await Promise.all([
+    readStoredJson(file, fallback), readStoredJson(FILES.users, []), readStoredJson(FILES.academics, {}),
+  ]);
+  // Preserve legacy rooms and their data while deriving academic membership from the current roster.
+  return academic.roomsFor(academic.getState(settings), rooms || [], users, isAcademicTeacher, isAcademicStudent, classRoomGrade);
+}
+
+async function readStoredJson(file, fallback) {
   const key = jsonStorageKey(file);
   if (persistence.ready && key) {
     try {
@@ -11031,6 +11092,12 @@ async function writeJson(file, value) {
   return writeJsonNow(file, value);
 }
 async function writeJsonNow(file, value) {
+  if (file === FILES.rooms && Array.isArray(value)) {
+    value = value.filter(room => !academic.isVirtualRoom(room)).map(room => {
+      const { academicRoom, academicGrade, ...stored } = room;
+      return stored;
+    });
+  }
   const key = jsonStorageKey(file);
   if (persistence.ready && key) {
     try {
@@ -11210,6 +11277,7 @@ async function createBackup(username) {
       plugins,
       automod,
       questionnaires: await readJson(FILES.questionnaires, []),
+      academics: await readJson(FILES.academics, {}),
       passkeys: await readJson(FILES.passkeys, []),
       passkeyPreferences: await readJson(FILES.passkeyPreferences, {}),
       gradeProgression: await readJson(FILES.gradeProgression, { plans: [], deleted: [] }),
@@ -11290,6 +11358,7 @@ async function restoreBackup(fileName, username) {
   for (const [key, file, fallback] of map) {
     await writeJson(file, data[key] === undefined ? fallback : data[key]);
   }
+  if (data.academics) await writeJson(FILES.academics, data.academics);
   await ensureRooms();
   await ensureSettings();
   await addSystemLog("backup.restored", username, { fileName });

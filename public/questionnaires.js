@@ -429,6 +429,51 @@
       value.forEach((id, index) => { const link = el("a", `${t("File attachment")} ${index + 1}`); link.href = `/api/files/${encodeURIComponent(id)}/download`; link.target = "_blank"; link.rel = "noopener"; files.append(link); });
       return files;
     };
+    const renderOverview = () => {
+      content.replaceChildren();
+      const total = form.responses.length;
+      const eligible = form.recipientCount ?? total;
+      content.append(el("p", total + " submitted · " + form.pending.length + " awaiting response" +
+        (eligible ? " · " + Math.round((eligible - form.pending.length) * 100 / eligible) + "% of current audience responded" : "")));
+      const stopwords = new Set("about after again also and are because been being could does from have into just like more much only really should some than that their them then there they this very want were what when where which while will with would your".split(" "));
+      for (const question of form.questions) {
+        const section = el("section", undefined, "questionnaire-result-question");
+        section.append(el("h4", question.label));
+        const answers = form.responses.map(response => response.answers[question.id])
+          .filter(value => Array.isArray(value) ? value.length > 0 : value !== undefined && value !== null && String(value).trim() !== "");
+        section.append(el("p", answers.length + " of " + total + " submissions answered", "panel-note"));
+        if (answers.length && ["choice", "checkbox", "dropdown"].includes(question.type)) {
+          const counts = question.options.map(option => [option, answers.filter(value => Array.isArray(value) ? value.includes(option) : value === option).length])
+            .sort((a, b) => b[1] - a[1]);
+          const count = counts[0]?.[1];
+          if (count) {
+            const leaders = counts.filter(entry => entry[1] === count).map(entry => entry[0]);
+            section.append(el("p", "Most selected · " + leaders.join(", ") + " (" + count + " of " + answers.length + " answers each)"));
+          }
+        } else if (answers.length && question.type === "number") {
+          const values = answers.map(Number).filter(Number.isFinite);
+          if (values.length) {
+            const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+            section.append(el("p", "Average " + mean.toLocaleString(undefined, { maximumFractionDigits: 2 }) +
+              " · Range " + values.reduce((min, value) => Math.min(min, value), Infinity) + " to " + values.reduce((max, value) => Math.max(max, value), -Infinity)));
+          }
+        } else if (answers.length && ["text", "paragraph"].includes(question.type)) {
+          const counts = new Map();
+          for (const answer of answers) {
+            const words = new Set(String(answer).toLowerCase().match(/\p{L}{4,}/gu) || []);
+            for (const word of words) if (!stopwords.has(word)) counts.set(word, (counts.get(word) || 0) + 1);
+          }
+          const recurring = [...counts].filter(([, count]) => count > 1)
+            .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 5);
+          section.append(el("p", recurring.length
+            ? "Recurring words · " + recurring.map(([word, count]) => word + " (" + count + ")").join(", ")
+            : "No recurring words across responses."));
+          const snippets = [...new Set(answers.map(String))].slice(0, 2);
+          for (const snippet of snippets) section.append(el("blockquote", snippet.length > 240 ? snippet.slice(0, 240) + "…" : snippet));
+        }
+        content.append(section);
+      }
+    };
     const renderSummary = () => {
       content.replaceChildren();
       const pending = el("details", undefined, "questionnaire-pending");
@@ -478,16 +523,17 @@
     const activate = (index) => {
       tabButtons.forEach((tab, i) => { tab.setAttribute("aria-selected", String(i === index)); tab.tabIndex = i === index ? 0 : -1; });
       content.setAttribute("aria-labelledby", tabButtons[index].id);
-      if (index === 0) renderSummary(); else renderIndividual();
+      [renderOverview, renderSummary, renderIndividual][index]();
     };
-    ["Summary", "Individual"].forEach((label, index) => {
+    ["Overview", "Summary", "Individual"].forEach((label, index) => {
       const tab = button(label, () => activate(index));
       tab.className = "questionnaire-tab";
       tab.id = `${content.id}-tab-${index}`;
       tab.setAttribute("role", "tab"); tab.setAttribute("aria-controls", content.id);
       tab.addEventListener("keydown", (event) => {
         if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
-          event.preventDefault(); const next = event.key === "Home" ? 0 : event.key === "End" ? 1 : 1 - index;
+          event.preventDefault(); const next = event.key === "Home" ? 0 : event.key === "End" ? tabButtons.length - 1 :
+            (index + (event.key === "ArrowRight" ? 1 : -1) + tabButtons.length) % tabButtons.length;
           activate(next); tabButtons[next].focus();
         }
       });
