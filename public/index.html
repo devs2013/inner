@@ -15,13 +15,13 @@
     <link rel="stylesheet" href="/ui-polish.css?v=271" />
     <link rel="stylesheet" href="/call-controls.css?v=1" />
     <link rel="stylesheet" href="/school.css?v=263" />
-    <link rel="stylesheet" href="/connections.css?v=247" />
-    <link rel="stylesheet" href="/ui-system.css?v=248" />
+    <link rel="stylesheet" href="/connections.css?v=272" />
+    <link rel="stylesheet" href="/ui-system.css?v=272" />
     <link rel="stylesheet" href="/passkeys.css?v=250" />
     <link rel="stylesheet" href="/grade-progression.css?v=251" />
     <link rel="stylesheet" href="/theme-contrast.css?v=271" />
     <link rel="stylesheet" href="/controls.css?v=271" />
-    <link rel="stylesheet" href="/study-notes/notes.css?v=271" />
+    <link rel="stylesheet" href="/study-notes/notes.css?v=272" />
     <link rel="stylesheet" href="/audit-finish.css?v=261" />
     <script src="/login-theme.js?v=270"></script>
   </head>
@@ -306,7 +306,7 @@
           <div id="messageList" class="message-list" aria-live="polite"></div>
           <button id="messageJumpBottomButton" class="jump-bottom-button hidden" type="button">Jump to bottom</button>
           <form id="messageForm" class="composer">
-            <input id="messageInput" maxlength="2000" placeholder="Write a message" autocomplete="off" />
+            <input id="messageInput" aria-label="Room message" maxlength="2000" placeholder="Write a message" autocomplete="off" />
             <button id="sendMessageButton" class="primary-button" type="submit">Send</button>
           </form>
         </section>
@@ -413,7 +413,7 @@
           <div id="dmList" class="message-list" aria-live="polite"></div>
           <button id="dmJumpBottomButton" class="jump-bottom-button hidden" type="button">Jump to bottom</button>
           <form id="dmForm" class="composer">
-            <input id="dmInput" maxlength="2000" placeholder="Write a direct message" autocomplete="off" />
+            <input id="dmInput" aria-label="Direct message" maxlength="2000" placeholder="Write a direct message" autocomplete="off" />
             <button id="sendDmButton" class="primary-button" type="submit">Send</button>
           </form>
         </section>
@@ -441,7 +441,7 @@
             <button class="connections-tab" id="friendsRequestsTab" data-friends-tab="requests" role="tab" aria-controls="friendsRequestsPane" aria-selected="false" type="button">Requests</button>
           </div>
           <form id="friendRequestForm" class="connections-search">
-            <label class="connections-search-field"><span class="sr-only">Search people</span><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg><input id="friendSearchInput" maxlength="120" placeholder="Search a name or exact username" autocomplete="off" /></label>
+            <label class="connections-search-field"><span class="sr-only">Search people</span><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg><input id="friendSearchInput" maxlength="120" placeholder="Search people" autocomplete="off" /></label>
             <select id="friendsSearchScope" aria-label="Search scope"><option value="grade">My grade</option><option value="exact">Exact username</option></select>
             <div hidden><select id="friendGradeSearch"><option value="">My grade</option></select><button id="friendGradeSearchButton" type="button">Search grade</button><select id="friendUserSelect"></select><button id="sendFriendRequestButton" type="submit">Add friend</button></div>
           </form>
@@ -489,7 +489,7 @@
             <label>Background style<select id="profileVisualStyle"><option value="forest">Forest</option><option value="ocean">Ocean</option><option value="mountains">Mountains</option><option value="space">Space</option><option value="city">City</option><option value="abstract">Abstract</option><option value="nature">Nature</option></select></label>
             <div class="profile-background-controls">
               <label>Workspace background photo<input id="profileThemeImageFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" aria-describedby="profileThemePhotoHelp profileThemePhotoStatus" /></label>
-              <p id="profileThemePhotoHelp" class="panel-note">Uploading a photo creates a Custom palette from its main colours, replacing your preset theme. You can adjust the colours below or choose another theme afterwards. School-wide theme restrictions still apply. JPG, PNG or WebP up to 12 MB are resized on your device. Animated GIFs: up to 700 KB.</p>
+              <p id="profileThemePhotoHelp" class="panel-note">Your photo and colours save automatically. Adding a photo keeps your current colours. Choose Use photo colours if you want them to match. JPG, PNG, and WebP can be up to 12 MB. Animated GIFs can be up to 700 KB.</p>
               <input id="profileThemeImageUrl" type="hidden" />
               <img id="profileThemePhotoPreview" class="profile-background-preview" alt="Your workspace background preview" hidden />
               <div class="button-row profile-photo-actions"><button id="profilePhotoColoursButton" class="secondary-button compact-button" type="button">Use photo colours</button><button id="clearProfileThemeImageButton" class="secondary-button compact-button" type="button">Remove background photo</button></div>
@@ -548,17 +548,22 @@
               <option value="important">Important</option>
             </select>
             <label class="switch-row upload-private-toggle"><input id="privateUpload" type="checkbox" /><span>Private</span></label>
-            <button id="uploadButton" class="primary-button" type="submit">Upload</button>
-            <button id="pauseUploadButton" class="secondary-button" type="button">Pause upload</button>
-            <button id="takePhotoButton" class="secondary-button" type="button" data-i18n="Take photo">Take photo</button>
-            <input id="photoUploadInput" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" hidden />
-            <div class="upload-release-row">
-              <label>Release to<select id="fileReleaseRoom"><option value="">Everyone</option></select></label>
-              <label>Release at<input id="fileReleaseAt" type="datetime-local" /></label>
+            <div class="file-upload-actions">
+              <button id="uploadButton" class="primary-button" type="submit">Upload</button>
+              <button id="takePhotoButton" class="secondary-button" type="button" data-i18n="Take photo">Take photo</button>
+              <button id="pauseUploadButton" class="secondary-button hidden" type="button" disabled>Pause upload</button>
             </div>
+            <input id="photoUploadInput" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" hidden />
+            <details class="file-release-options">
+              <summary>Release options</summary>
+              <div class="upload-release-row">
+                <label>Release to<select id="fileReleaseRoom"><option value="">Everyone</option></select></label>
+                <label>Release at<input id="fileReleaseAt" type="datetime-local" /></label>
+              </div>
+            </details>
           </form>
           <div id="uploadQueue" class="account-list"></div>
-          <div id="uploadStatus" class="inline-status"></div>
+          <div id="uploadStatus" class="inline-status" role="status" aria-live="polite"></div>
           <div id="fileList" class="file-grid"></div>
         </section>
 
@@ -642,7 +647,7 @@
             </div>
           </div>
           <div class="personal-notes-layout">
-            <aside class="panel-form personal-notes-list" aria-label="Saved notes" data-notes-list></aside>
+            <aside class="panel-form personal-notes-list is-empty" aria-label="Saved notes" data-notes-list></aside>
             <form class="panel-form personal-notes-editor">
               <label>Title<input name="noteTitle" required maxlength="120" /></label>
               <label>Note<textarea name="noteContent" rows="14" maxlength="40000"></textarea></label>
@@ -713,7 +718,7 @@
           <div class="section-header">
             <div>
               <h2>Calls</h2>
-              <p id="voiceState">Voice rooms and calls</p>
+              <p id="voiceState" role="status">Voice rooms and calls</p>
             </div>
             <label class="compact-label">
               Room
@@ -723,19 +728,19 @@
           <div class="voice-call-actions" aria-label="Call controls">
             <button id="joinVoiceButton" class="primary-button" type="button">Join voice</button>
             <button id="joinVideoButton" class="secondary-button" type="button">Join video</button>
-            <button id="leaveVoiceButton" class="danger-button" type="button" disabled>Leave</button>
-            <button id="muteVoiceButton" class="ghost-light-button" type="button">Mute</button>
-            <button id="deafenVoiceButton" class="ghost-light-button" type="button">Deafen</button>
-            <button id="cameraVoiceButton" class="ghost-light-button" type="button">Camera off</button>
+            <button id="leaveVoiceButton" class="danger-button hidden" type="button" disabled>Leave</button>
+            <button id="muteVoiceButton" class="ghost-light-button hidden" type="button">Mute</button>
+            <button id="deafenVoiceButton" class="ghost-light-button hidden" type="button">Deafen</button>
+            <button id="cameraVoiceButton" class="ghost-light-button hidden" type="button">Camera off</button>
           </div>
-          <div class="call-grid">
-            <article class="call-tile local-call-tile">
+          <div id="voiceMediaGrid" class="call-grid hidden">
+            <article class="call-tile local-call-tile hidden">
               <video id="localCallPreview" autoplay playsinline muted></video>
               <strong>You</strong>
             </article>
             <div id="remoteAudioList" class="call-grid remote-call-grid"></div>
           </div>
-          <div class="soundboard-panel">
+          <div id="voiceSoundboard" class="soundboard-panel hidden">
             <button class="ghost-light-button compact-button" type="button" data-soundboard="chime">Chime</button>
             <button class="ghost-light-button compact-button" type="button" data-soundboard="ping">Ping</button>
             <button class="ghost-light-button compact-button" type="button" data-soundboard="pop">Pop</button>
@@ -1178,13 +1183,13 @@
             <div class="status-panel owner-only hidden wide-panel"><h3>AI requests</h3><div id="aiResponseList" class="account-list"></div></div>
             <div id="adminBackupsPanel" class="status-panel owner-only hidden wide-panel"><div class="panel-title-row"><h3>Backups</h3><button id="createBackupButton" class="secondary-button compact-button" type="button">Create backup</button></div><p class="panel-note">Backups save account data, messages, DMs, settings, and file records. Uploaded file contents stay in the data/uploads folder.</p><div id="backupList" class="account-list"></div></div>
             <div class="status-panel owner-only hidden wide-panel"><h3>Account requests</h3><p class="panel-note">Requests include browser location because users must turn on location for server allocation.</p><div id="accountRequestList" class="account-list"></div></div>
-            <div id="accountManager" class="status-panel account-manager owner-only hidden"><div class="panel-title-row account-search-row"><h3>Accounts</h3><button id="showAllAccountsButton" class="secondary-button compact-button" type="button">Show all members</button><button id="toggleAccountListButton" class="ghost-light-button compact-button" type="button" aria-expanded="true">Collapse list</button><select id="accountSort" class="compact-search" aria-label="Sort accounts"><option value="alphabetical">Alphabetical</option><option value="class">Class / grade</option></select><select id="accountGradeFilter" class="compact-search" aria-label="Filter accounts by grade"><option value="">All grades</option><option value="6A">Grade 6A</option><option value="6B">Grade 6B</option><option value="6C">Grade 6C</option><option value="7A">Grade 7A</option><option value="7B">Grade 7B</option><option value="7C">Grade 7C</option><option value="8A">Grade 8A</option><option value="8B">Grade 8B</option><option value="8C">Grade 8C</option><option value="9A">Grade 9A</option><option value="9B">Grade 9B</option><option value="9C">Grade 9C</option><option value="10A">Grade 10A</option><option value="10B">Grade 10B</option><option value="10C">Grade 10C</option><option value="11A">Grade 11A</option><option value="11B">Grade 11B</option><option value="11C">Grade 11C</option><option value="12A">Grade 12A</option><option value="12B">Grade 12B</option><option value="12C">Grade 12C</option><option value="college">College</option><option value="staff">Staff</option><option value="other">Other</option><option value="none">No grade</option></select><input id="accountSearchInput" class="compact-search" maxlength="120" placeholder="Search username, display name, email, phone, IP, device, role" autocomplete="off" /></div><p class="panel-note">Search any account, filter by class, or choose Show all members when you need the full list.</p><div id="accountListWrap"><div id="accountList" class="account-list compact-account-list"></div></div></div>
+            <div id="accountManager" class="status-panel account-manager owner-only hidden"><div class="panel-title-row account-search-row"><h3>Accounts</h3><button id="showAllAccountsButton" class="secondary-button compact-button" type="button">Show all members</button><button id="toggleAccountListButton" class="ghost-light-button compact-button" type="button" aria-expanded="true">Collapse list</button><select id="accountSort" class="compact-search" aria-label="Sort accounts"><option value="alphabetical">Alphabetical</option><option value="class">Class / grade</option></select><select id="accountGradeFilter" class="compact-search" aria-label="Filter accounts by grade"><option value="">All grades</option><option value="6A">Grade 6A</option><option value="6B">Grade 6B</option><option value="6C">Grade 6C</option><option value="7A">Grade 7A</option><option value="7B">Grade 7B</option><option value="7C">Grade 7C</option><option value="8A">Grade 8A</option><option value="8B">Grade 8B</option><option value="8C">Grade 8C</option><option value="9A">Grade 9A</option><option value="9B">Grade 9B</option><option value="9C">Grade 9C</option><option value="10A">Grade 10A</option><option value="10B">Grade 10B</option><option value="10C">Grade 10C</option><option value="11A">Grade 11A</option><option value="11B">Grade 11B</option><option value="11C">Grade 11C</option><option value="12A">Grade 12A</option><option value="12B">Grade 12B</option><option value="12C">Grade 12C</option><option value="college">College</option><option value="staff">Staff</option><option value="other">Other</option><option value="none">No grade</option></select><input id="accountSearchInput" aria-label="Search accounts" class="compact-search" maxlength="120" placeholder="Search username, display name, email, phone, IP, device, role" autocomplete="off" /></div><p class="panel-note">Search any account, filter by class, or choose Show all members when you need the full list.</p><div id="accountListWrap"><div id="accountList" class="account-list compact-account-list"></div></div></div>
             <div id="accountDetailPanel" class="status-panel owner-only hidden wide-panel"><div class="panel-title-row"><div><h3 id="accountDetailTitle">Account details</h3><p id="accountDetailSubtitle" class="panel-note">Search and select a user to inspect account and browser activity.</p></div><div class="button-row"><button id="openAccountDetailTabButton" class="secondary-button compact-button" type="button">Open detail tab</button><button id="wipeAccountBrowserHistoryButton" class="danger-button compact-button" type="button">Wipe browser history</button><button id="closeAccountDetailButton" class="ghost-light-button compact-button" type="button">Close</button></div></div><div id="accountDetailBody" class="account-list compact-list"></div></div>
             <div class="status-panel owner-only hidden wide-panel"><h3>Live IP tracking</h3><p class="panel-note">Shows active sessions first, then latest login/IP data for accounts.</p><div id="liveIpList" class="account-list compact-list"></div></div>
             <div id="adminReportsPanel" class="status-panel owner-only hidden wide-panel"><h3>Reports</h3><div id="reportList" class="account-list"></div></div>
             <div class="status-panel owner-only hidden wide-panel"><div class="panel-title-row"><h3>Moderation logs</h3><button id="exportModerationLogsButton" class="secondary-button compact-button" type="button">Export</button></div><div id="moderationLogList" class="account-list"></div></div>
             <div class="status-panel owner-only hidden wide-panel"><div class="panel-title-row"><h3>Wipe utilities</h3></div><div class="button-row"><button id="wipeLogsButton" class="danger-button compact-button" type="button">Wipe logs</button><button id="wipeReportsButton" class="danger-button compact-button" type="button">Clear reports</button><button id="wipeUploadsButton" class="danger-button compact-button" type="button">Clear uploads</button><button id="wipeRoomsButton" class="danger-button compact-button" type="button">Reset rooms</button></div><p class="panel-note">Room reset creates a backup first.</p></div>
-            <div class="status-panel owner-only hidden wide-panel"><div class="panel-title-row"><h3>System logs</h3><button id="exportLogsButton" class="secondary-button compact-button" type="button">Export</button></div><div class="log-filter-row"><input id="logSearchInput" class="compact-search" maxlength="120" placeholder="Search account, action, IP, details" autocomplete="off" /><input id="logDateInput" class="compact-search" type="date" /></div><div id="logList" class="account-list compact-list"></div></div>
+            <div class="status-panel owner-only hidden wide-panel"><div class="panel-title-row"><h3>System logs</h3><button id="exportLogsButton" class="secondary-button compact-button" type="button">Export</button></div><div class="log-filter-row"><input id="logSearchInput" aria-label="Search system logs" class="compact-search" maxlength="120" placeholder="Search account, action, IP, details" autocomplete="off" /><input id="logDateInput" aria-label="Filter logs by date" class="compact-search" type="date" /></div><div id="logList" class="account-list compact-list"></div></div>
             <form id="serviceScaleForm" class="panel-form owner-only hidden wide-panel">
               <h3>Service scaling</h3>
               <p class="panel-note">Tune capacity targets for each service. Estimates are planning numbers only; Render, Backblaze B2, email, and TURN bills depend on your actual provider plans and usage.</p>
@@ -1196,7 +1201,7 @@
               <h3>Admin browser</h3>
               <p class="panel-note">Open reachable sites through the Connectifi browser frame. Network-level blocks still apply.</p>
               <form id="adminBrowserForm" class="upload-bar invite-join-bar">
-                <input id="adminBrowserUrl" placeholder="https://example.com" autocomplete="off" />
+                <input id="adminBrowserUrl" aria-label="Website address" placeholder="https://example.com" autocomplete="off" />
                 <button id="adminBrowserOpenButton" class="secondary-button" type="submit">Open</button>
               </form>
               <div class="button-row"><button id="adminBrowserNewTabButton" class="ghost-light-button compact-button" type="button">Open full tab</button><button id="adminBrowserShareButton" class="ghost-light-button compact-button" type="button">Share to friends</button></div>
@@ -1287,19 +1292,19 @@
     <script src="/i18n.js?v=246" defer></script>
     <script src="/grade-utils.js?v=248" defer></script>
     <script src="/photo-palette.js?v=259" defer></script>
-    <script src="/app.js?v=270" defer></script>
+    <script src="/app.js?v=272" defer></script>
     <script src="/passkeys.js?v=270" defer></script>
     <script src="/google-login.js?v=265" defer></script>
     <script src="/grade-progression.js?v=252" defer></script>
     <script src="/connections.js?v=248" defer></script>
     <script src="/announcement-composer.js?v=247" defer></script>
-    <script src="/resumable-uploads.js?v=246" defer></script>
+    <script src="/resumable-uploads.js?v=272" defer></script>
     <script src="/questionnaires.js?v=connectifi-252-sender-class" defer></script>
-    <script src="/school.js?v=263" defer></script>
+    <script src="/school.js?v=272" defer></script>
     <script src="/student-contacts.js?v=263" defer></script>
     <script src="/study-notes/core.js?v=260" defer></script>
     <script src="/study-notes/notes.js?v=270" defer></script>
-    <script src="/personal-notes.js?v=270" defer></script>
+    <script src="/personal-notes.js?v=272" defer></script>
     <script src="/force-logout.js?v=connectifi-210-dm-recovery" defer></script>
   </body>
 </html>

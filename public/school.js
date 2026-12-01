@@ -310,15 +310,19 @@
     try { await write("/api/school/language", { language: picker.value }); }
     catch (error) { picker.value = previous; notify(error.message); }
   };
-  document.getElementById("pauseUploadButton").onclick = () => window.currentUploadController?.abort();
   const camera = document.getElementById("photoUploadInput");
   document.getElementById("takePhotoButton").onclick = () => camera.click();
   camera.onchange = async () => {
     const file = camera.files[0]; if (!file) return;
-    const takePhoto = document.getElementById("takePhotoButton"); takePhoto.disabled = true;
-    try { await uploadOneFile(file, "image", { private: els.privateUpload.checked }); notify(t("Upload complete")); }
-    catch (error) { notify(error.message); }
-    finally { takePhoto.disabled = false; camera.value = ""; if (els.uploadStatus) els.uploadStatus.textContent = ""; }
+    camera.value = "";
+    await runFilesUpload(async (signal) => {
+      try {
+        await uploadOneFile(file, "image", { private: els.privateUpload.checked, signal });
+        els.uploadStatus.textContent = t("Upload complete");
+      } catch (error) {
+        els.uploadStatus.textContent = error.message;
+      }
+    });
   };
   window.addEventListener("connectifi-language", () => { render(); window.refreshQuestionnaires?.(true); });
   setInterval(() => { if (state.loggedIn && !document.hidden) void window.refreshSchool(true); }, 60000);

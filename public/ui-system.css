@@ -54,7 +54,7 @@ body[data-density="compact"] { --ui-control-height: 34px; --ui-panel-space: 14px
   cursor: not-allowed;
   opacity: .55;
 }
-:is(#appView .workspace,#loginView,.school-dialog,.strike-modal,.legal-document,.account-detail-shell,.tutorial-shell) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="hidden"]),select,textarea) {
+:is(#appView .workspace,#loginView,.school-dialog,.strike-modal,.legal-document,.account-detail-shell,.tutorial-shell) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="hidden"]):not(.connections-search-field input),select,textarea) {
   min-height: var(--ui-control-height) !important;
   border: 1px solid var(--line) !important;
   border-radius: var(--ui-control-radius) !important;
@@ -138,3 +138,29 @@ body[data-density="compact"] { --ui-control-height: 34px; --ui-panel-space: 14px
 .guide-page :is(h1,h2,h3) { font-weight: 600; letter-spacing: -.3px; }
 .guide-page :is(.button,.pill) { border-radius: var(--ui-control-radius) !important; box-shadow: none !important; }
 .guide-page .button { display: inline-flex; align-items: center; min-height: 38px; padding: 8px 14px; background: var(--accent) !important; color: var(--surface) !important; font-size: 13px; font-weight: 600; text-decoration: none; }
+
+#uploadForm .file-upload-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+#uploadForm .file-upload-actions > button {
+  width: auto;
+  flex: 0 1 auto;
+}
+#uploadForm .file-release-options {
+  grid-column: 1 / -1;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+#uploadForm .file-release-options > summary {
+  cursor: pointer;
+  padding-block: 6px;
+  color: var(--ink);
+}
+#uploadForm .file-release-options .upload-release-row { margin-top: 8px; }
+#uploadStatus:empty { min-height: 0; margin: 0; padding: 0; }
+@media (max-width: 600px) {
+  #uploadForm .file-upload-actions > button { flex-grow: 1; }
+}

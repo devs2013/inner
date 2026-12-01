@@ -48,4 +48,9 @@
 @media (max-width: 700px) {
   .personal-notes-layout { grid-template-columns: minmax(0, 1fr); }
   .personal-notes-list { max-height: 200px; overflow-y: auto; }
+  .personal-notes-list.is-empty { display: none; }
+  #appView .workspace .personal-notes-editor textarea {
+    min-height: 180px;
+    height: clamp(180px, 32dvh, 260px);
+  }
 }

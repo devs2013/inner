@@ -431,6 +431,8 @@ function cacheElements() {
     "fileReleaseRoom",
     "fileReleaseAt",
     "uploadButton",
+    "takePhotoButton",
+    "pauseUploadButton",
     "uploadQueue",
     "uploadStatus",
     "fileList",
@@ -445,6 +447,8 @@ function cacheElements() {
     "deafenVoiceButton",
     "cameraVoiceButton",
     "localCallPreview",
+    "voiceMediaGrid",
+    "voiceSoundboard",
     "voicePeerList",
     "remoteAudioList",
     "screenStatus",
@@ -937,6 +941,10 @@ function bindEvents() {
     });
   });
   els.uploadForm.addEventListener("submit", uploadFile);
+  els.pauseUploadButton.addEventListener("click", () => {
+    els.pauseUploadButton.disabled = true;
+    filesUploadController?.abort();
+  });
   els.openChessButton.addEventListener("click", () => openSelectedGameInFrame());
   els.continueChessButton.addEventListener("click", () => {
     window.open(selectedGameLink().url, "_blank", "noopener");
@@ -1560,6 +1568,7 @@ async function hydrateAdminState() {
 function showLogin(message = "", options = {}) {
   state.loggedIn = false;
   window.ConnectifiPersonalNotes?.signOut();
+  els.profileThemePhotoStatus.textContent = "";
   state.appearanceDraft = null;
   ++stickerLibraryRequest;
   state.stickers = [];
@@ -2218,38 +2227,57 @@ function splitDomainList(value) {
     .slice(0, 200);
 }
 
+let filesUploadController = null;
+
+async function runFilesUpload(upload) {
+  if (filesUploadController) return;
+  const controller = new AbortController();
+  filesUploadController = controller;
+  els.pauseUploadButton.classList.remove("hidden");
+  els.pauseUploadButton.disabled = false;
+  updateControls();
+  try {
+    await upload(controller.signal);
+  } finally {
+    filesUploadController = null;
+    els.pauseUploadButton.classList.add("hidden");
+    els.pauseUploadButton.disabled = true;
+    updateControls();
+  }
+}
+
 async function uploadFile(event) {
   event.preventDefault();
   const files = Array.from(els.fileInput.files || []);
   if (!files.length) return notify("Choose a file first");
 
-  try {
-    els.uploadButton.disabled = true;
-    state.uploadQueue = files.map((file) => ({ name: file.name, progress: "Queued" }));
-    renderUploadQueue();
-    for (let index = 0; index < files.length; index += 1) {
-      const file = files[index];
-      state.uploadQueue[index].progress = "Uploading";
-      els.uploadStatus.textContent = `Uploading ${file.name}`;
+  await runFilesUpload(async (signal) => {
+    try {
+      state.uploadQueue = files.map((file) => ({ name: file.name, progress: "Queued" }));
       renderUploadQueue();
-      await uploadOneFile(file, els.fileCategory.value, { private: els.privateUpload.checked });
-      state.uploadQueue[index].progress = "Done";
-      renderUploadQueue();
+      for (let index = 0; index < files.length; index += 1) {
+        const file = files[index];
+        state.uploadQueue[index].progress = "Uploading";
+        els.uploadStatus.textContent = `Uploading ${file.name}`;
+        renderUploadQueue();
+        await uploadOneFile(file, els.fileCategory.value, { private: els.privateUpload.checked, signal });
+        state.uploadQueue[index].progress = "Done";
+        renderUploadQueue();
+      }
+      els.fileInput.value = "";
+      updateFilePickerSummary();
+      els.uploadStatus.textContent = files.length === 1 ? "File uploaded." : "Files uploaded.";
+    } catch (error) {
+      els.uploadStatus.textContent = error.message;
+    } finally {
+      const queue = state.uploadQueue;
+      setTimeout(() => {
+        if (state.uploadQueue !== queue) return;
+        state.uploadQueue = [];
+        renderUploadQueue();
+      }, 1200);
     }
-    els.fileInput.value = "";
-    updateFilePickerSummary();
-    els.uploadStatus.textContent = "";
-    notify(files.length === 1 ? "File uploaded" : "Files uploaded");
-  } catch (error) {
-    els.uploadStatus.textContent = "";
-    notify(error.message);
-  } finally {
-    setTimeout(() => {
-      state.uploadQueue = [];
-      renderUploadQueue();
-    }, 1200);
-    updateControls();
-  }
+  });
 }
 
 async function uploadChatAttachment(file) {
@@ -6545,6 +6573,8 @@ function saveAppearance() {
   const draft = currentAppearanceDraft();
   const username = state.user?.username;
   if (!draft || !username) return;
+  draft.saveStatus = "Saving appearance…";
+  updateProfilePreview();
   appearanceSaveQueue = appearanceSaveQueue.then(async () => {
     if (!state.loggedIn || draft.identity !== currentAppearanceDraft()?.identity) return;
     try {
@@ -6558,10 +6588,13 @@ function saveAppearance() {
         state.appearanceDraft = null;
         applyProfileTheme();
         updateProfilePreview();
-        notify("Appearance saved");
+        els.profileThemePhotoStatus.textContent = "Appearance saved.";
       }
     } catch (error) {
-      if (currentAppearanceDraft() === draft) notify(error.message || "Could not save appearance. Try saving your profile.");
+      if (currentAppearanceDraft() === draft) {
+        draft.saveStatus = "Appearance couldn’t be saved. Change the setting again to retry, or use Save profile.";
+        updateProfilePreview();
+      }
     }
   });
 }
@@ -6641,9 +6674,13 @@ function updateProfilePreview() {
     if (themeImageUrl) els.profileThemePhotoPreview.src = themeImageUrl;
     else els.profileThemePhotoPreview.removeAttribute("src");
   }
-  if (els.profileThemePhotoStatus) els.profileThemePhotoStatus.textContent = currentAppearanceDraft()
-    ? "Preview updated. Save profile to keep these changes."
-    : themeImageUrl ? "Your photo is saved. Choose Use photo colours to match the app to it." : "Choose a photo to create a custom background and matching colours.";
+  if (els.profileThemePhotoStatus) {
+    const draft = currentAppearanceDraft();
+    const nextStatus = draft?.saveStatus || (draft ? "Preview updated." : "");
+    if (draft || els.profileThemePhotoStatus.textContent !== "Appearance saved.") {
+      els.profileThemePhotoStatus.textContent = nextStatus;
+    }
+  }
   if (els.profilePhotoColoursButton) els.profilePhotoColoursButton.disabled = !themeImageUrl;
   if (els.profileTheme.value === "custom") applyCustomThemeVariables(customTheme);
 }
@@ -7366,6 +7403,11 @@ function renderVoice() {
   els.voiceRoomSelect.value = state.voiceStream ? state.voiceRoomId :
     (rooms.some((room) => room.id === selectedRoom) ? selectedRoom : rooms[0].id);
   const joined = Boolean(state.voiceStream);
+  for (const button of [els.joinVoiceButton, els.joinVideoButton]) button.classList.toggle("hidden", joined);
+  for (const button of [els.leaveVoiceButton, els.muteVoiceButton, els.deafenVoiceButton]) button.classList.toggle("hidden", !joined);
+  els.cameraVoiceButton.classList.toggle("hidden", !joined || !state.voiceVideoEnabled);
+  els.voiceMediaGrid.classList.toggle("hidden", !joined);
+  els.voiceSoundboard.classList.toggle("hidden", !joined);
   els.joinVoiceButton.disabled = joined || !featureAvailable("voice");
   els.joinVideoButton.disabled = joined || !featureAvailable("voice");
   els.leaveVoiceButton.disabled = !joined;
@@ -7380,8 +7422,9 @@ function renderVoice() {
   });
   if (els.localCallPreview) {
     els.localCallPreview.srcObject = state.voiceStream;
-    els.localCallPreview.classList.toggle("hidden", !state.voiceVideoEnabled);
-    if (state.voiceStream) playMedia(els.localCallPreview);
+    const previewVisible = joined && state.voiceVideoEnabled && !state.voiceCameraOff;
+    els.localCallPreview.closest(".local-call-tile").classList.toggle("hidden", !previewVisible);
+    if (previewVisible) playMedia(els.localCallPreview);
   }
   els.voiceState.textContent = !featureAvailable("voice")
     ? lockMessage("voice")
@@ -9532,7 +9575,8 @@ function updateControls() {
   els.fileInput.disabled = !filesEnabled;
   els.fileCategory.disabled = !filesEnabled;
   els.privateUpload.disabled = !filesEnabled;
-  els.uploadButton.disabled = !filesEnabled;
+  els.uploadButton.disabled = !filesEnabled || Boolean(filesUploadController);
+  els.takePhotoButton.disabled = !filesEnabled || Boolean(filesUploadController);
   els.friendUserSelect.disabled = !friendsEnabled;
   els.sendFriendRequestButton.disabled = !friendsEnabled || !friendCandidatePeople().some((person) => !new Set((state.friends.friends || []).map((entry) => entry.username)).has(person.username));
   els.joinVoiceButton.disabled = !voiceEnabled || Boolean(state.voiceStream);

@@ -12,7 +12,7 @@
     const controller = new AbortController();
     const abort = () => controller.abort();
     options.signal?.addEventListener("abort", abort, { once: true });
-    window.currentUploadController = controller;
+    if (options.signal?.aborted) controller.abort();
     const progress = (value, saving = false) => {
       options.onProgress?.(value, file.size, saving);
       if (els.uploadStatus) els.uploadStatus.textContent = saving ? `${file.name}: ${t(photo ? "Saving file" : "Checking document")}` : `${file.name}: ${Math.round(value / file.size * 100)}%`;
@@ -20,6 +20,7 @@
       if (item) { item.progress = saving ? t(photo ? "Saving file" : "Checking document") : `${Math.round(value / file.size * 100)}%`; renderUploadQueue(); }
     };
     const request = async (url, settings = {}) => {
+      controller.signal.throwIfAborted();
       if (!state.loggedIn || state.user?.username !== username) throw new Error("The upload account changed. Sign in again.");
       const response = await fetch(url, { ...settings, credentials: "same-origin", signal: controller.signal, headers: { "X-CSRF-Token": state.csrfToken, ...settings.headers } });
       const data = await response.json().catch(() => ({}));
@@ -62,7 +63,6 @@
       throw error;
     } finally {
       options.signal?.removeEventListener("abort", abort);
-      if (window.currentUploadController === controller) window.currentUploadController = null;
     }
   };
 })();

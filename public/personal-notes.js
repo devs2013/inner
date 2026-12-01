@@ -22,6 +22,7 @@
 
   function renderList() {
     list.replaceChildren();
+    list.classList.toggle("is-empty", notes.length === 0);
     if (!notes.length) {
       const empty = document.createElement("p");
       empty.className = "panel-note";
