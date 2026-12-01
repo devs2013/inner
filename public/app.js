@@ -157,6 +157,7 @@ const viewRoutes = {
   files: "/files",
   notes: "/notes",
   academics: "/academics",
+  feedback: "/feedback",
   forums: "/forums",
   browser: "/browser",
   chess: "/chess",
@@ -1746,7 +1747,7 @@ function showView(viewName, options = {}) {
   state.activeView = viewName;
   if (viewName === 'chess') renderGames();
   if (viewName === "notes") void window.ConnectifiPersonalNotes?.load();
-  if (viewName === "academics") void window.ConnectifiAcademics?.refresh();
+  if (viewName === "academics" || viewName === "feedback") void window.ConnectifiAcademics?.refresh();
   if (viewName === "forums") void window.ConnectifiForums?.open();
   if (viewName === "friends") loadFriendCandidates({ silent: true });
   if (viewName === "voice" && state.user) renderVoice();
@@ -7373,7 +7374,8 @@ function renderFiles() {
     if (isLink) actions.append(accountButton("Share in a message", () => fillShareLink(file.url, file.originalName)));
     else actions.append(downloadButton);
     if (!isLink && window.ConnectifiStudyNotes?.supports(file.originalName)) {
-      actions.append(accountButton('Make notes', () => window.ConnectifiStudyNotes.open(file)));
+      actions.append(accountButton('Make notes', () => window.ConnectifiStudyNotes.open(file)),
+        accountButton('Play Recall Run', () => window.ConnectifiStudyNotes.open(file, 'game')));
     }
     if (isOwner() || (isLink && file.user === state.user?.username)) {
       const deleteButton = document.createElement("button");

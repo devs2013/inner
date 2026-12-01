@@ -25,18 +25,57 @@ export function splitText(text, limit = 1400) {
   return chunks;
 }
 const stop = new Set('the and that this with from have has were was are for but not you your into its they their these those also about which when what will can our each than then some'.split(' '));
-export function keyTerms(text, limit = 8) {
+function termCounts(text) {
   const counts = new Map();
-  for (const word of cleanText(text).toLocaleLowerCase().match(/[\p{L}][\p{L}\p{N}-]{3,}/gu) || []) if (!stop.has(word)) counts.set(word, (counts.get(word) || 0) + 1);
-  return [...counts].sort((a,b) => b[1]-a[1] || a[0].localeCompare(b[0])).slice(0,limit).map(([word]) => word);
+  for (const word of cleanText(text).normalize('NFKC').toLowerCase().match(/[\p{L}][\p{L}\p{N}-]{3,}/gu) || []) {
+    if (!stop.has(word)) counts.set(word, (counts.get(word) || 0) + 1);
+  }
+  return counts;
 }
+
+export function keyTerms(text, limit = 8) {
+  return [...termCounts(text)].sort((a,b) => b[1]-a[1] || a[0].localeCompare(b[0])).slice(0,limit).map(([word]) => word);
+}
+
+export function makeRecallRounds(units) {
+  const readable = units.filter(unit => cleanText(unit.text));
+  const sections = readable.length === 1
+    ? splitText(readable[0].text, 600).map((text, index, parts) => ({
+      ...readable[0], text, ref: parts.length === 1 ? readable[0].ref : readable[0].ref + ', part ' + (index + 1),
+    }))
+    : readable;
+  const rounds = [];
+  for (const section of sections) {
+    const terms = [...termCounts(section.text)];
+    if (terms.length < 3) continue;
+    const title = cleanText(section.title);
+    const label = title.length <= 60 && !/[.!?]/.test(title) ? title : "";
+    // Prefer a less common term for the optional clue, with a stable tie break.
+    const [hint] = terms.reduce((best, term) => term[1] < best[1] ? term : best);
+    rounds.push({ ref: section.ref, title: label, source: section.text, terms, hint });
+    if (rounds.length === 8) break;
+  }
+  return rounds;
+}
+
+export function scoreRecall(round, answer) {
+  const word = cleanText(answer).normalize('NFKC').toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+  const count = round.terms.find(([term]) => term === word)?.[1] || 0;
+  return { word, count, points: count > 0 ? 10 * (4 - Math.min(count, 3)) : 0 };
+}
+
 export function makeSourceNotes(units, detail = 'standard') {
   const count = detail === 'brief' ? 2 : detail === 'detailed' ? 6 : 4;
   return units.filter(unit => cleanText(unit.text)).map((unit) => {
     const terms = keyTerms(unit.text), unique = [...new Set(cleanText(unit.text).split(/\n+|(?<=[.!?])\s+/u).map(line => line.trim()).filter(Boolean))];
-    const ranked = unique.map((line,index) => ({ line,index,score: terms.reduce((sum,word) => sum + (line.toLocaleLowerCase().includes(word) ? 1 : 0),0) + (/\d|\b(is|means|defined|because|therefore)\b/i.test(line) ? 1 : 0) }));
+    const ranked = unique.map((line,index) => {
+      const lower = line.toLowerCase();
+      const score = terms.reduce((sum,word) => sum + Number(lower.includes(word)), 0)
+        + Number(/\d|\b(is|means|defined|because|therefore)\b/i.test(line));
+      return { line, index, score };
+    });
     const chosen = ranked.sort((a,b) => b.score-a.score || a.index-b.index).slice(0,count).sort((a,b) => a.index-b.index);
-    return { ...unit, terms, bullets: chosen.map(entry => entry.line), aiSummary: '' };
+    return { ...unit, terms, bullets: chosen.map(entry => entry.line) };
   });
 }
 export function checkUnits(units) {
@@ -45,15 +84,10 @@ export function checkUnits(units) {
   if (!units.some(unit => cleanText(unit.text))) throw new Error('No selectable text found. Image-only scans and pictures need OCR, which this version does not include.');
   return units;
 }
-export function groundedSummary(draft, source) {
-  const words=new Set(cleanText(draft).toLowerCase().match(/[\p{L}\p{N}]{3,}/gu)||[]);
-  return [...new Set(cleanText(source).split(/\n+|(?<=[.!?])\s+/u).filter(Boolean))].map((line,index)=>({line,index,score:(line.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu)||[]).filter(word=>words.has(word)).length})).sort((a,b)=>b.score-a.score||a.index-b.index).slice(0,3).sort((a,b)=>a.index-b.index).map(entry=>entry.line).join('\n');
-}
 export function exportNotes(name, notes) {
-  const lines = [cleanText(name), 'Connectifi study notes', 'Source points are extracts. AI summaries, when included, are drafts to check against the original.', ''];
+  const lines = [cleanText(name), 'Connectifi study notes', 'Source points are extracts from the original document.', ''];
   for (const note of notes) {
     lines.push(`${note.ref}: ${note.title}`, ...note.bullets.map(line => `• ${line}`));
-    if (note.aiSummary) lines.push(`AI-selected source points: ${note.aiSummary}`);
     if (note.terms.length) lines.push(`Key terms: ${note.terms.join(', ')}`);
     lines.push('');
   }

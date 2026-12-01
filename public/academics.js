@@ -1,7 +1,8 @@
 (() => {
-  const root = document.getElementById("academicPanel");
-  const notice = root.querySelector("[role=status]");
-  const body = root.querySelector("[data-academic-content]");
+  const panels = {
+    academics: document.getElementById("academicPanel"),
+    feedback: document.getElementById("feedbackPanel"),
+  };
   let generation = 0;
   const make = (tag, text) => {
     const element = document.createElement(tag);
@@ -38,6 +39,7 @@
     element.addEventListener("submit", async event => {
       event.preventDefault();
       const username = state.user?.username;
+      const notice = element.closest("[data-academic-panel]").querySelector("[role=status]");
       submit.disabled = true;
       notice.textContent = "";
       try {
@@ -50,7 +52,7 @@
     return element;
   }
 
-  function renderStudent(view) {
+  function renderStudent(view, body) {
     if (view.required) {
       const title = view.required === 2 ? "Choose two different languages" : "Choose one language";
       const options = view.languageRooms.map(room => [room.id, room.name]);
@@ -69,6 +71,9 @@
       view.teachers.forEach(entry => list.append(make("li", entry.subject + " · " + entry.teacher)));
       body.append(list);
     }
+  }
+
+  function renderStudentFeedback(view, body) {
     const pending = view.teachers.filter(entry => !view.submitted.includes(entry.id));
     if (pending.length) {
       const comment = make("textarea");
@@ -87,10 +92,12 @@
         label("Rating", select("rating", [1, 2, 3, 4, 5].map(value => [value, value + " out of 5"]), "Choose a rating")),
         label("Comment (optional)", comment), privacy,
       ], "Send feedback", data => ({ ...Object.fromEntries(data), anonymous: data.has("anonymous"), ownerRevealNotice: true })));
+    } else {
+      body.append(make("p", view.teachers.length ? "You’ve sent feedback for all your current assignments." : "Feedback opens when a teacher is assigned to you."));
     }
   }
 
-  function renderAdmin(view) {
+  function renderAdmin(view, body) {
     const gradeOptions = [6, 7, 8].map(grade => [grade, "Grade " + grade]);
     const grades = () => select("grade", gradeOptions);
     const count = input("batches", 2);
@@ -120,11 +127,13 @@
     body.append(form("reset", "Reset a student’s language choices", [
       label("Grade", grades()), label("Student username", input("student", 32)),
     ], "Reset choices"));
-    renderFeedback(view.feedback, true);
   }
 
-  function renderFeedback(feedback, admin = false) {
-    if (!feedback.length) return;
+  function renderFeedback(feedback, body, admin = false) {
+    if (!feedback.length) {
+      body.append(make("p", "No feedback yet."));
+      return;
+    }
     const panel = make("details");
     panel.open = !admin;
     const title = admin ? "Teacher feedback" : "Feedback for you";
@@ -185,21 +194,29 @@
   }
 
   async function refresh(message = "") {
-    const request = ++generation;
+    const view = state.activeView;
+    const root = panels[view];
     const username = state.user?.username;
-    if (!state.loggedIn || !username) return;
+    if (!state.loggedIn || !username || !root) return;
+    const request = ++generation;
+    const notice = root.querySelector("[role=status]");
+    notice.textContent = "Loading…";
+    const body = root.querySelector("[data-academic-content]");
     root.hidden = false;
     try {
       const data = await api("/api/academics");
-      if (request !== generation || !state.loggedIn || state.user?.username !== username) return;
+      if (request !== generation || !state.loggedIn || state.user?.username !== username || state.activeView !== view) return;
       body.replaceChildren();
-      if (data.admin) renderAdmin(data.admin);
-      else if (data.student) renderStudent(data.student);
+      if (view === "feedback") {
+        if (data.student) renderStudentFeedback(data.student, body);
+        else renderFeedback(data.admin?.feedback || data.feedback || [], body, Boolean(data.admin));
+      } else if (data.admin) renderAdmin(data.admin, body);
+      else if (data.student) renderStudent(data.student, body);
       else if (data.staff) {
         const list = make("ul");
         data.staff.forEach(entry => list.append(make("li", entry.roomName + " · " + entry.subject)));
         if (list.children.length) body.append(list);
-        renderFeedback(data.feedback || []);
+        else body.append(make("p", "No class or language assignments yet."));
       }
       root.hidden = !body.children.length;
       notice.textContent = message;
@@ -209,8 +226,10 @@
   }
   window.ConnectifiAcademics = { refresh, clear() {
     ++generation;
-    body.replaceChildren();
-    notice.textContent = "";
-    root.hidden = true;
+    for (const root of Object.values(panels)) {
+      root.querySelector("[data-academic-content]").replaceChildren();
+      root.querySelector("[role=status]").textContent = "";
+      root.hidden = true;
+    }
   } };
 })();

@@ -1,1 +1,1 @@
-{"name":"connectifi-study-notes-build","private":true,"version":"1.0.0","type":"module","dependencies":{"@huggingface/transformers":"4.3.2","pdfjs-dist":"6.5.438","esbuild":"0.28.2","fflate":"0.8.3","saxes":"6.0.0"}}
+{"name":"connectifi-study-notes-build","private":true,"version":"1.0.0","type":"module","dependencies":{"esbuild":"0.28.2","fflate":"0.8.3","pdfjs-dist":"6.5.438","saxes":"6.0.0"}}

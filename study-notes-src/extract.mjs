@@ -27,10 +27,20 @@ function relations(source) {
   return result;
 }
 function resolvePart(base, target) {
-  if (!target || /^[a-z]+:|^[/\\]/i.test(target)) throw new Error('Invalid embedded document reference');
-  const parts = base.split('/');parts.pop();
-  for (const part of target.split('/')) { if (part === '..') parts.pop(); else if (part && part !== '.') parts.push(part); }
-  const result = parts.join('/');if (!result.startsWith('ppt/')) throw new Error('Invalid presentation part');return result;
+  if (!target || /^[a-z][a-z0-9+.-]*:|^\/\/|\\/i.test(target)) {
+    throw new Error('Invalid embedded document reference');
+  }
+  const parts = target.startsWith('/') ? [] : base.split('/').slice(0, -1);
+  for (const part of target.split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (!parts.length) throw new Error('Invalid embedded document reference');
+      parts.pop();
+    } else parts.push(part);
+  }
+  const result = parts.join('/');
+  if (!result.startsWith('ppt/')) throw new Error('Invalid presentation part');
+  return result;
 }
 export function readOfficeZip(bytes) {
   const files = new Map();let total=0, entries=0;

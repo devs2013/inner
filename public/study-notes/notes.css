@@ -54,3 +54,15 @@
     height: clamp(180px, 32dvh, 260px);
   }
 }
+
+.study-notes-dialog [hidden] { display: none !important; }
+.recall-launcher { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-block-end: 16px; }
+.recall-launcher :is(h3, p) { margin: 0; }
+.recall-launcher p { margin-block-start: 4px; color: var(--muted); }
+.recall-game { display: grid; gap: 12px; margin-block-start: 16px; }
+.recall-game :is(h3, p, details) { margin: 0; }
+.recall-game form, .recall-game label { display: grid; gap: 8px; }
+.recall-game input { min-width: 0; width: 100%; box-sizing: border-box; }
+.recall-game .button-row { justify-content: flex-start; flex-wrap: wrap; }
+.recall-game > button { justify-self: start; }
+.recall-result { font-weight: 700; }
