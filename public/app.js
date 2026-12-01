@@ -179,7 +179,7 @@ document.addEventListener("DOMContentLoaded", () => {
   bindEvents();
   bindInputDraftProtection();
   refreshSignupStatus().catch(() => {});
-  if (handlePasswordResetTokenFromUrl()) return;
+  if (handleSignupEmailLink() || handlePasswordResetTokenFromUrl()) return;
   loadState().catch((error) => showLogin(error.status === 401 ? "" : error.message));
 });
 
@@ -219,6 +219,15 @@ function cacheElements() {
     "requestBackButton",
     "accountRequestStatus",
     "signupForm",
+    "signupEmailForm",
+    "signupEmailHeading",
+    "signupEmailHelp",
+    "signupEmailButton",
+    "signupEmailBackButton",
+    "signupEmailMessage",
+    "signupVerificationEmailField",
+    "signupVerificationEmail",
+    "signupVerificationDomainHint",
     "signupUsername",
     "signupDisplayName",
     "signupEmail",
@@ -780,6 +789,12 @@ function bindEvents() {
   if (els.signupBackButton) els.signupBackButton.addEventListener("click", closeSignupChoice);
   els.accountRequestForm.addEventListener("submit", submitAccountRequest);
   els.signupForm.addEventListener("submit", handleSignup);
+  els.signupEmailForm.addEventListener("submit", submitSignupEmail);
+  els.signupEmailBackButton.addEventListener("click", () => {
+    clearSignupEmailLink();
+    closeSignupChoice();
+    els.loginUsername.focus();
+  });
   els.logoutButton.addEventListener("click", handleLogout);
   els.roomSelect.addEventListener("change", () => {
     state.selectedRoomId = els.roomSelect.value || "main";
@@ -1250,11 +1265,17 @@ async function submitAccountRequest(event) {
       },
     });
     els.accountRequestForm.reset();
-    els.accountRequestStatus.textContent = data.request
+    verifiedSignupEmail = "";
+    closeSignupChoice();
+    els.loginError.textContent = data.request
       ? "Request sent. An admin can approve it from the Admin panel."
       : "Request sent";
   } catch (error) {
-    els.accountRequestStatus.textContent = error.message || "Account request failed";
+    if (error.status === 403 && /verify your email/i.test(error.message)) {
+      verifiedSignupEmail = "";
+      showSignupEmailStage(error.message);
+      focusSignupStep();
+    } else els.accountRequestStatus.textContent = error.message || "Account request failed";
   } finally {
     els.submitAccountRequestButton.disabled = false;
   }
@@ -1282,11 +1303,16 @@ async function handleSignup(event) {
     const username = els.signupUsername.value.trim();
     const password = els.signupPassword.value;
     els.signupForm.reset();
+    verifiedSignupEmail = "";
     els.signupStatus.textContent = "Account created. Signing you in...";
     await api("/api/login", { method: "POST", json: { username, password } });
     await loadState();
   } catch (error) {
-    els.signupStatus.textContent = error.message || "Signup failed";
+    if (error.status === 403 && /verify your email/i.test(error.message)) {
+      verifiedSignupEmail = "";
+      showSignupEmailStage(error.message);
+      focusSignupStep();
+    } else els.signupStatus.textContent = error.message || "Signup failed";
   } finally {
     els.signupButton.disabled = false;
   }
@@ -1318,7 +1344,7 @@ async function refreshSignupStatus() {
 function syncSignupDomainHints() {
   const domains = Array.isArray(state.settings.acceptedEmailDomains) ? state.settings.acceptedEmailDomains : [];
   const text = domains.length ? `Use your approved email domain: ${domains.join(", ")}` : "";
-  [els.requestEmailDomainHint, els.signupEmailDomainHint].forEach((hint) => {
+  [els.requestEmailDomainHint, els.signupEmailDomainHint, els.signupVerificationDomainHint].forEach((hint) => {
     if (!hint) return;
     hint.textContent = text;
     hint.classList.toggle("hidden", !text);
@@ -1329,8 +1355,14 @@ function syncSignupModePanels(mode) {
   const open = String(mode || "request") === "open";
   const expanded = Boolean(els.loginView && els.loginView.classList.contains("signup-expanded"));
   syncSignupEntryLabel(mode);
-  if (els.accountRequestForm) els.accountRequestForm.classList.toggle("hidden", !expanded || open);
-  if (els.signupForm) els.signupForm.classList.toggle("hidden", !expanded || !open);
+  const verified = Boolean(verifiedSignupEmail && !signupEmailToken);
+  els.signupEmailForm.classList.toggle("hidden", !expanded || verified);
+  els.accountRequestForm.classList.toggle("hidden", !expanded || open || !verified);
+  els.signupForm.classList.toggle("hidden", !expanded || !open || !verified);
+  if (verified) {
+    els.signupEmail.value = verifiedSignupEmail;
+    els.requestEmail.value = verifiedSignupEmail;
+  }
 }
 
 function syncSignupEntryLabel(mode) {
@@ -1340,16 +1372,93 @@ function syncSignupEntryLabel(mode) {
   els.signupEntryButton.setAttribute("aria-label", open ? "Create account" : "Request account");
 }
 
-function openSignupChoice() {
-  if (els.loginView) els.loginView.classList.add("signup-expanded");
+let verifiedSignupEmail = "";
+let signupEmailToken = "";
+
+function showSignupEmailStage(message = "") {
+  const confirming = Boolean(signupEmailToken);
+  els.signupEmailHeading.textContent = confirming ? "Confirm your email" : "Verify your email";
+  els.signupEmailHelp.textContent = confirming ? "Confirm to finish setting up your student account." : "We’ll email you a link. Open it to continue your signup.";
+  els.signupVerificationEmailField.classList.toggle("hidden", confirming);
+  els.signupVerificationEmail.required = !confirming;
+  els.signupEmailButton.textContent = confirming ? "Confirm email" : "Send verification link";
+  els.signupEmailMessage.textContent = message;
+  syncSignupDomainHints();
+  if (confirming) els.signupVerificationDomainHint.classList.add("hidden");
   syncSignupModePanels(state.settings.signupMode || "request");
-  refreshSignupStatus().catch(() => syncSignupModePanels(state.settings.signupMode || "request"));
-  const target = String(state.settings.signupMode || "request") === "open" ? els.signupUsername : els.requestUsername;
-  setTimeout(() => target && target.focus(), 0);
+}
+
+function clearSignupEmailLink() {
+  signupEmailToken = "";
+  if (!new URLSearchParams(location.hash.slice(1)).has("verify-email")) return;
+  const url = new URL(location.href);
+  url.hash = "";
+  history.replaceState(history.state, "", url);
+}
+
+function handleSignupEmailLink() {
+  const token = new URLSearchParams(location.hash.slice(1)).get("verify-email");
+  if (!token) return false;
+  showLogin("", { automaticPasskey: false });
+  signupEmailToken = token;
+  verifiedSignupEmail = "";
+  els.loginView.classList.add("signup-expanded");
+  showSignupEmailStage();
+  els.signupEmailButton.focus();
+  return true;
+}
+
+async function submitSignupEmail(event) {
+  event.preventDefault();
+  const confirming = Boolean(signupEmailToken);
+  els.signupEmailButton.disabled = true;
+  els.signupEmailMessage.textContent = confirming ? "Confirming email…" : "Sending verification link…";
+  try {
+    if (!confirming) {
+      await api("/api/signup-email/send", { method: "POST", json: { email: els.signupVerificationEmail.value } });
+      els.signupEmailMessage.textContent = "Check your email and open the verification link. It expires in 20 minutes.";
+      return;
+    }
+    const data = await api("/api/signup-email/confirm", { method: "POST", json: { token: signupEmailToken } });
+    verifiedSignupEmail = data.email;
+    clearSignupEmailLink();
+    if (data.email) {
+      syncSignupModePanels(state.settings.signupMode || "request");
+      focusSignupStep();
+    }
+  } catch (error) {
+    if (confirming && error.status === 400) {
+      clearSignupEmailLink();
+      showSignupEmailStage(error.message);
+    } else {
+      els.signupEmailMessage.textContent = error.message;
+    }
+  } finally {
+    els.signupEmailButton.disabled = false;
+  }
+}
+
+function focusSignupStep() {
+  const target = verifiedSignupEmail
+    ? state.settings.signupMode === "open" ? els.signupUsername : els.requestUsername
+    : els.signupVerificationEmail;
+  target.focus();
+}
+
+function openSignupChoice() {
+  els.loginView.classList.add("signup-expanded");
+  showSignupEmailStage();
+  focusSignupStep();
+  void Promise.all([refreshSignupStatus(), api("/api/signup-email/status")]).then(([, data]) => {
+    if (!els.loginView.classList.contains("signup-expanded") || signupEmailToken || !data.email) return;
+    verifiedSignupEmail = data.email;
+    syncSignupModePanels(state.settings.signupMode || "request");
+    focusSignupStep();
+  }).catch(() => {});
 }
 
 function closeSignupChoice() {
-  if (els.loginView) els.loginView.classList.remove("signup-expanded");
+  els.loginView.classList.remove("signup-expanded");
   syncSignupModePanels(state.settings.signupMode || "request");
 }
 

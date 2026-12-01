@@ -18,6 +18,7 @@ const { WebSocketServer } = require("ws");
 const ipaddr = require("ipaddr.js");
 const createSchool = require("./lib/school");
 const createForums = require("./lib/forums");
+const { createSignupEmail, normalizeSignupEmail } = require("./lib/signup-email");
 const createResumable = require("./lib/resumable-uploads");
 const { inspectUpload } = require("./lib/upload-scanner");
 const createUploadAlerts = require("./lib/upload-alerts");
@@ -92,12 +93,6 @@ const DEFAULT_PRIVILEGED_ACCOUNTS_ENABLED = isTruthy(firstEnvValue("INNER_ENABLE
 const SMTP_ALLOW_INSECURE_TLS = isTruthy(firstEnvValue("INNER_SMTP_ALLOW_INSECURE_TLS", "SMTP_ALLOW_INSECURE_TLS"));
 const ALLOW_CUSTOM_AI_BASE_URL = isTruthy(firstEnvValue("INNER_ALLOW_CUSTOM_AI_BASE_URL", "ALLOW_CUSTOM_AI_BASE_URL"));
 const AI_ALLOWED_HOSTS = new Set(["api.openai.com", ...splitEnvList(firstEnvValue("INNER_AI_ALLOWED_HOSTS", "AI_ALLOWED_HOSTS")).map((host) => host.toLowerCase())]);
-const BLOCK_DUPLICATE_SIGNUP_IPS = isTruthy(firstEnvValue("INNER_BLOCK_DUPLICATE_SIGNUP_IPS", "BLOCK_DUPLICATE_SIGNUP_IPS"));
-const DUPLICATE_SIGNUP_IP_ALLOWLIST = new Set(
-  ["152.58.2.169", ...splitEnvList(firstEnvValue("INNER_SIGNUP_IP_ALLOWLIST", "INNER_DUPLICATE_IP_ALLOWLIST", "SIGNUP_IP_ALLOWLIST"))]
-    .map(normalizeIpAddress)
-    .filter(Boolean)
-);
 
 const FILES = {
   users: path.join(DATA_DIR, "users.json"),
@@ -137,6 +132,7 @@ const FILES = {
   automod: path.join(DATA_DIR, "automod.json"),
   announcements: path.join(DATA_DIR, "announcements.json"),
   passwordResets: path.join(DATA_DIR, "password-resets.json"),
+  signupEmail: path.join(DATA_DIR, "signup-email.json"),
   school: path.join(DATA_DIR, "school.json"),
   formDrafts: path.join(DATA_DIR, "form-drafts.json"),
   uploadIncidents: path.join(DATA_DIR, "upload-incidents.json"),
@@ -1431,6 +1427,57 @@ async function routeApi(req, res, requestUrl) {
     });
   }
 
+  if (req.method === "GET" && pathname === "/api/signup-email/status") {
+    const email = await signupEmail.verifiedEmail(getCookie(req, "connectifi_signup_email"));
+    return json(res, 200, { email });
+  }
+
+  if (req.method === "POST" && ["/api/signup-email/send", "/api/signup-email/confirm"].includes(pathname)) {
+    if (!isSameOriginRequest(req)) return json(res, 403, { error: "Cross-site request blocked" });
+    const confirming = pathname.endsWith("/confirm");
+    const windowMs = confirming ? 15 * 60000 : 60 * 60000;
+    if (!consumeSecurityRate("signup-email:" + pathname + ":" + getClientIp(req), confirming ? 35 : 15, windowMs)) {
+      res.setHeader("Retry-After", String(windowMs / 1000));
+      return json(res, 429, { error: "Too many signup attempts from this network. Try again later." });
+    }
+    const settings = await readJson(FILES.settings, {});
+    if (settings.serverEnabled === false) return json(res, 423, { error: "Account registration is currently unavailable." });
+    const body = await readJsonBody(req);
+    if (confirming) {
+      const verified = await signupEmail.confirm(body.token);
+      if (!verified) return json(res, 400, { error: "This verification link has expired or has already been used. Request a new one." });
+      setSignupEmailCookie(req, res, verified.proof, 1800);
+      return json(res, 200, { email: verified.email });
+    }
+    const email = normalizeSignupEmail(body.email);
+    if (!email) return json(res, 400, { error: "Enter a valid email address." });
+    const emailError = emailDomainValidationError(email, settings);
+    if (emailError) return json(res, 400, { error: emailError });
+    const [users, requests] = await Promise.all([readJson(FILES.users, []), readJson(FILES.accountRequests, [])]);
+    const mayReplaceLegacy = requests.some((entry) => !entry.emailVerifiedAt && normalizeSignupEmail(entry.email) === email && activeAccountRequestForIdentity(entry));
+    if (!mayReplaceLegacy && registeredNamesForIp(users, requests, getClientIp(req)).length >= 2) {
+      return json(res, 429, { error: "This IP address already has two accounts or pending requests. Contact your school admin." });
+    }
+    if (!consumeSecurityRate("signup-address:" + hashSessionValue(email), 3, 60 * 60000)) {
+      res.setHeader("Retry-After", "3600");
+      return json(res, 429, { error: "Too many verification emails requested. Try again later." });
+    }
+    const token = await signupEmail.issue(email);
+    if (!token) return json(res, 503, { error: "Email verification is busy. Try again later." });
+    const link = new URL("/", firstEnvValue("INNER_PUBLIC_URL", "PUBLIC_URL") || PUBLIC_HOST_FALLBACK);
+    link.hash = "verify-email=" + token;
+    let sent = false;
+    try {
+      sent = await sendDirectEmail([email], "Verify your email for Connectifi",
+        "Open the link and confirm your email to continue. This link expires in 20 minutes.\n\n" + link.href,
+        { actionLabel: "Verify email", ctaUrl: link.href, contactType: "noreply" });
+    } finally {
+      if (!sent) await signupEmail.revoke(token);
+    }
+    if (!sent) return json(res, 503, { error: "Verification email could not be sent. Try again later or contact an admin." });
+    return json(res, 202, { ok: true });
+  }
+
   if (req.method === "POST" && pathname === "/api/password-reset/request") {
     const body = await readJsonBody(req);
     const settings = await readJson(FILES.settings, {});
@@ -1518,190 +1565,227 @@ async function routeApi(req, res, requestUrl) {
 
   if (req.method === "POST" && pathname === "/api/account-requests") {
     const body = await readJsonBody(req);
-    publicStudent(body);
-    const parentEmails = validateParentEmails(body.parentEmails);
-    const settings = await readJson(FILES.settings, {});
-    await clearSessionForRequest(req, res);
-    const username = normalizeUsername(body.username);
-    if (!username) return json(res, 400, { error: "Use 3-32 letters, numbers, dots, dashes, or underscores" });
-    if (builtInManagerUsernames.has(username.toLowerCase())) return json(res, 409, { error: "That username is reserved" });
-    const email = String(body.email || "").trim().slice(0, 120);
-    const phone = String(body.phone || "").trim().slice(0, 80);
-    const password = String(body.password || "");
-    const grade = normalizeGrade(body.grade || "");
-    if (!grade || ["staff", "other"].includes(grade)) return json(res, 400, { error: "Choose a student grade" });
-    const contact = String(body.contact || [email, phone].filter(Boolean).join(" / ")).trim().slice(0, 160);
-    if (password.length < MIN_PASSWORD_LENGTH) return json(res, 400, { error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
-    if (settings.requireContact !== false && !contact) {
-      return json(res, 400, { error: "Add an email or phone number so admins can contact you after review." });
-    }
-    const emailDomainError = emailDomainValidationError(email, settings);
-    if (emailDomainError) return json(res, 400, { error: emailDomainError });
+    return serializePublicRegistration(async () => {
+      publicStudent(body);
+      const parentEmails = validateParentEmails(body.parentEmails);
+      const settings = await readJson(FILES.settings, {});
+      const username = normalizeUsername(body.username);
+      if (!username) return json(res, 400, { error: "Use 3-32 letters, numbers, dots, dashes, or underscores" });
+      if (builtInManagerUsernames.has(username.toLowerCase())) return json(res, 409, { error: "That username is reserved" });
+      const email = normalizeSignupEmail(body.email);
+      const proof = getCookie(req, "connectifi_signup_email");
+      if (!email || await signupEmail.verifiedEmail(proof) !== email) {
+        return json(res, 403, { error: "Verify your email before continuing." });
+      }
+      const phone = String(body.phone || "").trim().slice(0, 80);
+      const password = String(body.password || "");
+      const grade = normalizeGrade(body.grade || "");
+      if (!grade || ["staff", "other"].includes(grade)) return json(res, 400, { error: "Choose a student grade" });
+      const contact = String(body.contact || [email, phone].filter(Boolean).join(" / ")).trim().slice(0, 160);
+      if (password.length > 1024) return json(res, 400, { error: "Password is too long" });
+      if (password.length < MIN_PASSWORD_LENGTH) return json(res, 400, { error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
+      if (settings.requireContact !== false && !contact) {
+        return json(res, 400, { error: "Add an email or phone number so admins can contact you after review." });
+      }
+      const emailDomainError = emailDomainValidationError(email, settings);
+      if (emailDomainError) return json(res, 400, { error: emailDomainError });
 
-    const location = sanitizeLocation(body.location);
-    if (!location) {
-      return json(res, 400, { error: "Turn on location so Connectifi can allocate the nearest server area for this account." });
-    }
+      const location = sanitizeLocation(body.location);
+      if (!location) {
+        return json(res, 400, { error: "Turn on location so Connectifi can allocate the nearest server area for this account." });
+      }
 
-    const sourceIp = getClientIp(req);
-    const users = await readJson(FILES.users, []);
-    if (users.some((entry) => entry.username.toLowerCase() === username.toLowerCase())) {
-      return json(res, 409, { error: "That username already exists" });
-    }
+      if (settings.serverEnabled === false) return json(res, 423, { error: "Account registration is currently unavailable." });
+      const sourceIp = getClientIp(req);
+      const users = await readJson(FILES.users, []);
+      if (users.some((entry) => entry.username.toLowerCase() === username.toLowerCase())) {
+        return json(res, 409, { error: "That username already exists" });
+      }
 
-    const requests = await readJson(FILES.accountRequests, []);
-    const existing = requests.find((entry) => entry.status === "pending" && entry.username.toLowerCase() === username.toLowerCase());
-    if (existing) return json(res, 409, { error: "That username already has a pending request" });
-    const duplicateError = duplicateAccountIdentityError(users, requests, { phone, sourceIp });
-    if (duplicateError) return json(res, 409, { error: duplicateError });
+      const requests = await readJson(FILES.accountRequests, []);
+      const existing = requests.find((entry) => activeAccountRequestForIdentity(entry) && entry.username.toLowerCase() === username.toLowerCase());
+      const legacyRequest = existing && !existing.emailVerifiedAt && normalizeSignupEmail(existing.email) === email ? existing : null;
+      if (existing && !legacyRequest) return json(res, 409, { error: "That username already has a pending request" });
+      const otherRequests = requests.filter((entry) => entry !== legacyRequest);
+      if (phone && !normalizePhoneNumber(phone)) return json(res, 400, { error: "Enter a valid phone number." });
+      const duplicateError = duplicateAccountIdentityError(users, otherRequests, { email, phone });
+      if (duplicateError) return json(res, 409, { error: duplicateError });
+      const registeredNames = registeredNamesForIp(users, otherRequests, sourceIp);
+      if (registeredNames.length >= 2) return json(res, 429, { error: "This IP address already has two accounts or pending requests. Contact your school admin." });
+      const passwordHash = await hashPasswordAsync(password);
+      if (!await claimSignupEmail(req, res, proof, email, { ip: sourceIp, username, phone: normalizePhoneNumber(phone), registeredNames })) return;
+      await clearSessionForRequest(req, res);
+      setSignupEmailCookie(req, res, "", 0);
+      const emailVerifiedAt = new Date().toISOString();
 
-    const request = sanitizeAccountRequest({
-      id: crypto.randomUUID(),
-      username,
-      displayName: body.displayName,
-      contact,
-      email,
-      parentEmails,
-      phone,
-      grade,
-      requestedRole: "member",
-      passwordHash: await hashPasswordAsync(password),
-      passwordSet: true,
-      note: body.note,
-      location,
-      status: "pending",
-      sourceIp,
-      sourceHost: req.headers.host || "",
-      sourceAgent: String(req.headers["user-agent"] || "").slice(0, 240),
-      sourceDevice: deviceSignature(req),
-      approximateLocation: approximateLocationFromIp(sourceIp),
-      createdAt: new Date().toISOString(),
-    });
-    requests.unshift(request);
-    await writeJson(FILES.accountRequests, requests.slice(0, 500));
-    await addSystemLog("account.requested", username, { displayName: request.displayName, location: request.location }, req);
-    await notifyAdminEmails("Connectifi account request", [
-      `${username} requested access.`,
-      `Requested role: ${request.requestedRole}`,
-      `Grade: ${request.grade || "not set"}`,
-      `Contact: ${contact || "not provided"}`,
-      `IP: ${request.sourceIp || "unknown"}`,
-      `Approx location: ${JSON.stringify(request.approximateLocation || {})}`,
-      `Device: ${request.sourceDevice || "unknown"}`,
-      `Browser: ${request.sourceAgent || "unknown"}`,
-      `Time: ${request.createdAt}`,
-    ].join("\n"), { route: "accountRequests" });
-    if (request.email) {
-      await sendDirectEmail([request.email], "Connectifi account request received", [
-        `Hi ${request.displayName || request.username},`,
-        "",
-        "Your Connectifi account request was received.",
-        "An admin will review it before you can enter the app.",
-        "",
-        `Requested username: ${request.username}`,
+      const request = sanitizeAccountRequest({
+        id: crypto.randomUUID(),
+        username,
+        displayName: body.displayName,
+        contact,
+        email,
+        emailVerifiedAt,
+        parentEmails,
+        phone,
+        grade,
+        requestedRole: "member",
+        passwordHash,
+        passwordSet: true,
+        note: body.note,
+        location,
+        status: "pending",
+        sourceIp,
+        sourceHost: req.headers.host || "",
+        sourceAgent: String(req.headers["user-agent"] || "").slice(0, 240),
+        sourceDevice: deviceSignature(req),
+        approximateLocation: approximateLocationFromIp(sourceIp),
+        createdAt: new Date().toISOString(),
+      });
+      const nextRequests = [request, ...requests.filter((entry) => entry !== legacyRequest)].slice(0, 500);
+      await writeJson(FILES.accountRequests, nextRequests);
+      await addSystemLog("account.requested", username, { displayName: request.displayName, location: request.location }, req);
+      void notifySignupAdmins("request", "Connectifi account request", [
+        `${username} requested access.`,
         `Requested role: ${request.requestedRole}`,
-        request.grade ? `Grade: ${request.grade}` : "",
-        "",
-        "Until an admin approves it, signing in will only show the review status.",
-      ].filter(Boolean).join("\n"), { route: "accountRequests", contactType: "support", fromContact: false });
-    }
-    broadcastManagers({ type: "account-requests:update", accountRequests: safeAccountRequests(requests) });
-    return json(res, 201, { request: safeAccountRequest(request) });
+        `Grade: ${request.grade || "not set"}`,
+        `Contact: ${contact || "not provided"}`,
+        `IP: ${request.sourceIp || "unknown"}`,
+        `Approx location: ${JSON.stringify(request.approximateLocation || {})}`,
+        `Device: ${request.sourceDevice || "unknown"}`,
+        `Browser: ${request.sourceAgent || "unknown"}`,
+        `Time: ${request.createdAt}`,
+      ].join("\n"), { route: "accountRequests" });
+      if (request.email) {
+        void sendDirectEmail([request.email], "Connectifi account request received", [
+          `Hi ${request.displayName || request.username},`,
+          "",
+          "Your Connectifi account request was received.",
+          "An admin will review it before you can enter the app.",
+          "",
+          `Requested username: ${request.username}`,
+          `Requested role: ${request.requestedRole}`,
+          request.grade ? `Grade: ${request.grade}` : "",
+          "",
+          "Until an admin approves it, signing in will only show the review status.",
+        ].filter(Boolean).join("\n"), { route: "accountRequests", contactType: "support", fromContact: false }).catch(() => {});
+      }
+      broadcastManagers({ type: "account-requests:update", accountRequests: safeAccountRequests(nextRequests) });
+      return json(res, 201, { request: safeAccountRequest(request) });
+    });
   }
 
   if (req.method === "POST" && pathname === "/api/signup") {
-    const settings = await readJson(FILES.settings, {});
-    await clearSessionForRequest(req, res);
-    if (String(settings.signupMode || DEFAULT_SIGNUP_MODE) !== "open") {
-      return json(res, 403, { error: "Open signup is off. Request an account instead." });
-    }
     const body = await readJsonBody(req);
-    publicStudent(body);
-    const parentEmails = validateParentEmails(body.parentEmails);
-    const username = normalizeUsername(body.username);
-    const password = String(body.password || "");
-    const email = String(body.email || "").trim().slice(0, 120);
-    const phone = String(body.phone || "").trim().slice(0, 80);
-    const contact = String(body.contact || [email, phone].filter(Boolean).join(" / ")).trim().slice(0, 160);
-    const grade = normalizeGrade(body.grade || "");
-    if (!grade || ["staff", "other"].includes(grade)) return json(res, 400, { error: "Choose a student grade" });
-    if (!username) return json(res, 400, { error: "Use 3-32 letters, numbers, dots, dashes, or underscores" });
-    if (builtInManagerUsernames.has(username.toLowerCase())) return json(res, 409, { error: "That username is reserved" });
-    if (password.length < MIN_PASSWORD_LENGTH) return json(res, 400, { error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
-    if (settings.requireContact !== false && !contact) {
-      return json(res, 400, { error: "Add an email or phone number so admins can contact you." });
-    }
-    const emailDomainError = emailDomainValidationError(email, settings);
-    if (emailDomainError) return json(res, 400, { error: emailDomainError });
-    if (!sanitizeLocation(body.location)) {
-      return json(res, 400, { error: "Turn on location so Connectifi can allocate the nearest server area for this account." });
-    }
-    const sourceIp = getClientIp(req);
-    const [users, profiles, requests] = await Promise.all([readJson(FILES.users, []), readJson(FILES.profiles, {}), readJson(FILES.accountRequests, [])]);
-    if (users.some((entry) => entry.username.toLowerCase() === username.toLowerCase())) {
-      return json(res, 409, { error: "That username already exists" });
-    }
-    const duplicateError = duplicateAccountIdentityError(users, requests, { phone, sourceIp });
-    if (duplicateError) return json(res, 409, { error: duplicateError });
-    const now = new Date().toISOString();
-    const account = {
-      username,
-      role: "member",
-      passwordHash: await hashPasswordAsync(password),
-      passwordPreset: "",
-      contact,
-      email,
-      parentEmails,
-      phone,
-      grade,
-      gradeUpdatedAt: grade ? now : "",
-      contactUpdatedAt: contact ? now : "",
-      sourceIp,
-      sourceHost: req.headers.host || "",
-      sourceAgent: String(req.headers["user-agent"] || "").slice(0, 240),
-      sourceDevice: deviceSignature(req),
-      approximateLocation: approximateLocationFromIp(sourceIp),
-      allowPersistentLogin: true,
-      createdAt: now,
-      createdBy: "open-signup",
-    };
-    users.push(account);
-    profiles[username] = sanitizeProfile({
-      ...defaultProfile(username),
-      displayName: body.displayName || username,
-      grade,
-      gradeUpdatedAt: grade ? now : "",
-      contactUpdatedAt: contact ? now : "",
-      updatedAt: now,
+    return serializePublicRegistration(async () => {
+      const settings = await readJson(FILES.settings, {});
+      if (String(settings.signupMode || DEFAULT_SIGNUP_MODE) !== "open") {
+        return json(res, 403, { error: "Open signup is off. Request an account instead." });
+      }
+      publicStudent(body);
+      const parentEmails = validateParentEmails(body.parentEmails);
+      const username = normalizeUsername(body.username);
+      const password = String(body.password || "");
+      const email = normalizeSignupEmail(body.email);
+      const proof = getCookie(req, "connectifi_signup_email");
+      if (!email || await signupEmail.verifiedEmail(proof) !== email) {
+        return json(res, 403, { error: "Verify your email before continuing." });
+      }
+      const phone = String(body.phone || "").trim().slice(0, 80);
+      const contact = String(body.contact || [email, phone].filter(Boolean).join(" / ")).trim().slice(0, 160);
+      const grade = normalizeGrade(body.grade || "");
+      if (!grade || ["staff", "other"].includes(grade)) return json(res, 400, { error: "Choose a student grade" });
+      if (!username) return json(res, 400, { error: "Use 3-32 letters, numbers, dots, dashes, or underscores" });
+      if (builtInManagerUsernames.has(username.toLowerCase())) return json(res, 409, { error: "That username is reserved" });
+      if (password.length > 1024) return json(res, 400, { error: "Password is too long" });
+      if (password.length < MIN_PASSWORD_LENGTH) return json(res, 400, { error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
+      if (settings.requireContact !== false && !contact) {
+        return json(res, 400, { error: "Add an email or phone number so admins can contact you." });
+      }
+      const emailDomainError = emailDomainValidationError(email, settings);
+      if (emailDomainError) return json(res, 400, { error: emailDomainError });
+      if (!sanitizeLocation(body.location)) {
+        return json(res, 400, { error: "Turn on location so Connectifi can allocate the nearest server area for this account." });
+      }
+      if (settings.serverEnabled === false) return json(res, 423, { error: "Account registration is currently unavailable." });
+      const sourceIp = getClientIp(req);
+      const [users, profiles, requests] = await Promise.all([readJson(FILES.users, []), readJson(FILES.profiles, {}), readJson(FILES.accountRequests, [])]);
+      if (users.some((entry) => entry.username.toLowerCase() === username.toLowerCase())) {
+        return json(res, 409, { error: "That username already exists" });
+      }
+      if (requests.some((entry) => activeAccountRequestForIdentity(entry) && entry.username.toLowerCase() === username.toLowerCase())) {
+        return json(res, 409, { error: "That username already has a pending request." });
+      }
+      if (phone && !normalizePhoneNumber(phone)) return json(res, 400, { error: "Enter a valid phone number." });
+      const duplicateError = duplicateAccountIdentityError(users, requests, { email, phone });
+      if (duplicateError) return json(res, 409, { error: duplicateError });
+      const registeredNames = registeredNamesForIp(users, requests, sourceIp);
+      if (registeredNames.length >= 2) return json(res, 429, { error: "This IP address already has two accounts or pending requests. Contact your school admin." });
+      const passwordHash = await hashPasswordAsync(password);
+      if (!await claimSignupEmail(req, res, proof, email, { ip: sourceIp, username, phone: normalizePhoneNumber(phone), registeredNames })) return;
+      await clearSessionForRequest(req, res);
+      setSignupEmailCookie(req, res, "", 0);
+      const emailVerifiedAt = new Date().toISOString();
+      const now = new Date().toISOString();
+      const account = {
+        username,
+        role: "member",
+        passwordHash,
+        passwordPreset: "",
+        contact,
+        email,
+        emailVerifiedAt,
+        parentEmails,
+        phone,
+        grade,
+        gradeUpdatedAt: grade ? now : "",
+        contactUpdatedAt: contact ? now : "",
+        sourceIp,
+        sourceHost: req.headers.host || "",
+        sourceAgent: String(req.headers["user-agent"] || "").slice(0, 240),
+        sourceDevice: deviceSignature(req),
+        approximateLocation: approximateLocationFromIp(sourceIp),
+        allowPersistentLogin: true,
+        createdAt: now,
+        createdBy: "open-signup",
+      };
+      users.push(account);
+      profiles[username] = sanitizeProfile({
+        ...defaultProfile(username),
+        displayName: body.displayName || username,
+        grade,
+        gradeUpdatedAt: grade ? now : "",
+        contactUpdatedAt: contact ? now : "",
+        updatedAt: now,
+      });
+      await Promise.all([writeJson(FILES.users, users), writeJson(FILES.profiles, profiles)]);
+      await addSystemLog("account.signup.created", username, { sourceIp: account.sourceIp, contact }, req);
+      void notifySignupAdmins("created", "Connectifi open signup", [
+        `${username} created a member account.`,
+        `Role: member`,
+        `Grade: ${grade || "not set"}`,
+        `Contact: ${contact || "not provided"}`,
+        `IP: ${account.sourceIp || "unknown"}`,
+        `Approx location: ${JSON.stringify(account.approximateLocation || {})}`,
+        `Device: ${account.sourceDevice || "unknown"}`,
+        `Browser: ${account.sourceAgent || "unknown"}`,
+        `Time: ${now}`,
+      ].join("\n"), { route: "signups" });
+      if (email) {
+        void sendDirectEmail([email], "Connectifi signup successful", [
+          `Hi ${body.displayName || username},`,
+          "",
+          "Your Connectifi account was created successfully.",
+          "You can now sign in with the username and password you chose.",
+          "",
+          `Username: ${username}`,
+          grade ? `Grade: ${grade}` : "",
+          "",
+          "Open Connectifi to continue.",
+        ].filter(Boolean).join("\n"), { route: "signups", contactType: "support", fromContact: false, actionLabel: "Open Connectifi", ctaUrl: publicBaseUrl(req) }).catch(() => {});
+      }
+      broadcastManagers({ type: "users:update", users: users.map(safeUser) });
+      return json(res, 201, { user: safeUser(account) });
     });
-    await Promise.all([writeJson(FILES.users, users), writeJson(FILES.profiles, profiles)]);
-    await addSystemLog("account.signup.created", username, { sourceIp: account.sourceIp, contact }, req);
-    await notifyAdminEmails("Connectifi open signup", [
-      `${username} created a member account.`,
-      `Role: member`,
-      `Grade: ${grade || "not set"}`,
-      `Contact: ${contact || "not provided"}`,
-      `IP: ${account.sourceIp || "unknown"}`,
-      `Approx location: ${JSON.stringify(account.approximateLocation || {})}`,
-      `Device: ${account.sourceDevice || "unknown"}`,
-      `Browser: ${account.sourceAgent || "unknown"}`,
-      `Time: ${now}`,
-    ].join("\n"), { route: "signups" });
-    if (email) {
-      await sendDirectEmail([email], "Connectifi signup successful", [
-        `Hi ${body.displayName || username},`,
-        "",
-        "Your Connectifi account was created successfully.",
-        "You can now sign in with the username and password you chose.",
-        "",
-        `Username: ${username}`,
-        grade ? `Grade: ${grade}` : "",
-        "",
-        "Open Connectifi to continue.",
-      ].filter(Boolean).join("\n"), { route: "signups", contactType: "support", fromContact: false, actionLabel: "Open Connectifi", ctaUrl: publicBaseUrl(req) });
-    }
-    broadcastManagers({ type: "users:update", users: users.map(safeUser) });
-    return json(res, 201, { user: safeUser(account) });
   }
 
   const user = requireUser(req, res);
@@ -2447,6 +2531,19 @@ async function routeApi(req, res, requestUrl) {
     const submittedEmail = String(body.email || "").trim().slice(0, 120);
     const submittedPhone = String(body.phone || "").trim().slice(0, 40);
     const submittedContact = [submittedEmail, submittedPhone].filter(Boolean).join(" / ");
+    const changedEmail = submittedEmail && normalizeSignupEmail(submittedEmail) !== normalizeSignupEmail(contactUser.email);
+    const changedPhone = submittedPhone && normalizePhoneNumber(submittedPhone) !== normalizePhoneNumber(contactUser.phone);
+    if (submittedEmail && !normalizeSignupEmail(submittedEmail)) return json(res, 400, { error: "Enter a valid email address." });
+    if (submittedPhone && !normalizePhoneNumber(submittedPhone)) return json(res, 400, { error: "Enter a valid phone number." });
+    if (changedEmail || changedPhone) {
+      const requests = await readJson(FILES.accountRequests, []);
+      const duplicateError = duplicateAccountIdentityError(
+        profileUsers.filter((entry) => entry.username !== user.username),
+        requests.filter((entry) => entry.username !== user.username),
+        { email: changedEmail ? submittedEmail : "", phone: changedPhone ? submittedPhone : "" },
+      );
+      if (duplicateError) return json(res, 409, { error: duplicateError });
+    }
     const next = sanitizeProfile({
       ...previous,
       displayName: body.displayName,
@@ -2479,6 +2576,7 @@ async function routeApi(req, res, requestUrl) {
         grade: next.grade,
         gradeUpdatedAt: next.grade ? now : users[userIndex].gradeUpdatedAt,
         email: nextEmail,
+        emailVerifiedAt: normalizeSignupEmail(nextEmail) === normalizeSignupEmail(users[userIndex].email) ? users[userIndex].emailVerifiedAt : "",
         parentEmails,
         phone: nextPhone,
         contact: contactParts.length ? contactParts.join(" / ") : users[userIndex].contact || "",
@@ -3594,6 +3692,9 @@ async function routeApi(req, res, requestUrl) {
     const index = requests.findIndex((entry) => entry.id === id);
     if (index === -1) return json(res, 404, { error: "Account request not found" });
     const request = sanitizeAccountRequest(requests[index]);
+    if (!normalizeSignupEmail(request.email) || !request.emailVerifiedAt) {
+      return json(res, 403, { error: "The student must verify their email and submit the request again before approval." });
+    }
     if (!request.username || builtInManagerUsernames.has(request.username.toLowerCase())) return json(res, 409, { error: "Choose an unreserved username" });
     const grantedRole = "member";
     publicStudent(body);
@@ -3607,6 +3708,9 @@ async function routeApi(req, res, requestUrl) {
       return json(res, 409, { error: "That username already exists" });
     }
 
+    const duplicateError = duplicateAccountIdentityError(users, requests.filter((entry) => entry.id !== request.id), request);
+    if (duplicateError) return json(res, 409, { error: duplicateError });
+
     const now = new Date().toISOString();
     const account = {
       username: request.username,
@@ -3616,6 +3720,7 @@ async function routeApi(req, res, requestUrl) {
       allowPersistentLogin: Boolean(body.allowPersistentLogin) || effectivePersistentLogin({ username: request.username, role: grantedRole, grade: request.grade }, await readJson(FILES.settings, {}), await readJson(FILES.rooms, [])),
       contact: request.contact,
       email: request.email,
+      emailVerifiedAt: request.emailVerifiedAt,
       parentEmails,
       phone: request.phone,
       grade: request.grade,
@@ -3652,7 +3757,7 @@ async function routeApi(req, res, requestUrl) {
       writeJson(FILES.accountRequests, requests),
     ]);
     await addSystemLog("account.request.approved", user.username, { requestUsername: request.username, requestedRole: request.requestedRole, role: grantedRole }, req);
-    await notifyAdminEmails("Connectifi account approved", [
+    void notifySignupAdmins("created", "Connectifi account approved", [
       `${request.username} was approved by ${user.username}.`,
       `Requested role: ${request.requestedRole}`,
       `Granted role: ${grantedRole}`,
@@ -3695,7 +3800,11 @@ async function routeApi(req, res, requestUrl) {
     if (password.length < MIN_PASSWORD_LENGTH) return json(res, 400, { error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
 
     const parentEmails = role === "member" ? validateParentEmails(body.parentEmails) : [];
-    const users = await readJson(FILES.users, []);
+    if (email && !normalizeSignupEmail(email)) return json(res, 400, { error: "Enter a valid email address." });
+    if (phone && !normalizePhoneNumber(phone)) return json(res, 400, { error: "Enter a valid phone number." });
+    const [users, existingRequests] = await Promise.all([readJson(FILES.users, []), readJson(FILES.accountRequests, [])]);
+    const duplicateError = duplicateAccountIdentityError(users, existingRequests, { email, phone });
+    if (duplicateError) return json(res, 409, { error: duplicateError });
     if (users.some((entry) => entry.username.toLowerCase() === username.toLowerCase())) {
       return json(res, 409, { error: "Username already exists" });
     }
@@ -3725,7 +3834,7 @@ async function routeApi(req, res, requestUrl) {
     await writeJson(FILES.profiles, profiles);
     if (username.toLowerCase() === "admin2") await unmarkDeletedDefault("admin2", user.username);
     await addSystemLog("account.created", user.username, { username, role }, req);
-    await notifyAdminEmails("Connectifi account created", [
+    void notifySignupAdmins("created", "Connectifi account created", [
       `${user.username} created an account.`,
       `Username: ${username}`,
       `Role: ${role}`,
@@ -7704,6 +7813,7 @@ function sanitizeAccountRequest(request) {
     displayName: String(request.displayName || request.username || "").trim().slice(0, 80),
     contact: String(request.contact || "").trim().slice(0, 160),
     email: String(request.email || "").trim().slice(0, 120),
+    emailVerifiedAt: Number.isFinite(Date.parse(request.emailVerifiedAt)) ? request.emailVerifiedAt : "",
     phone: String(request.phone || "").trim().slice(0, 80),
     grade: normalizeGrade(request.grade || ""),
     requestedRole: normalizeRole(request.requestedRole || "member"),
@@ -7792,24 +7902,87 @@ function activeAccountRequestForIdentity(request) {
   return false;
 }
 
-function duplicateAccountIdentityError(users = [], requests = [], identity = {}) {
-  const phone = normalizePhoneNumber(identity.phone);
-  const sourceIp = normalizeIpAddress(identity.sourceIp);
-  if (phone) {
-    const phoneUsedByUser = users.some((entry) => normalizePhoneNumber(entry && entry.phone) === phone);
-    if (phoneUsedByUser) return "That phone number is already connected to an account.";
-    const phoneUsedByRequest = requests.some((entry) =>
-      activeAccountRequestForIdentity(entry) && normalizePhoneNumber(entry && entry.phone) === phone
-    );
-    if (phoneUsedByRequest) return "That phone number already has an active account request.";
+const signupEmail = createSignupEmail({
+  async read() {
+    if (!persistence.ready) return readLocalJson(FILES.signupEmail, {});
+    const result = await persistence.json.findOne({ _id: "signup-email" });
+    return result?.data || {};
+  },
+  async write(value, previousRevision) {
+    if (!persistence.ready) return writeLocalJson(FILES.signupEmail, value);
+    const data = { ...value, revision: crypto.randomUUID() };
+    if (previousRevision) {
+      const result = await persistence.json.updateOne(
+        { _id: "signup-email", "data.revision": previousRevision },
+        { $set: { data, updatedAt: new Date() } },
+      );
+      return result.matchedCount === 1;
+    }
+    try {
+      await persistence.json.insertOne({ _id: "signup-email", data, createdAt: new Date() });
+    } catch (error) {
+      if (error.code === 11000) return false;
+      throw error;
+    }
+    return true;
+  },
+});
+let publicRegistrationQueue = Promise.resolve();
+
+function serializePublicRegistration(operation) {
+  const next = publicRegistrationQueue.then(operation);
+  publicRegistrationQueue = next.catch(() => {});
+  return next;
+}
+
+function setSignupEmailCookie(req, res, value, maxAge) {
+  const cookie = "connectifi_signup_email=" + value + "; Path=/api; HttpOnly; SameSite=Strict; Max-Age=" + maxAge + (isHttpsRequest(req) ? "; Secure" : "");
+  const previous = res.getHeader("Set-Cookie");
+  res.setHeader("Set-Cookie", previous ? [...[previous].flat(), cookie] : cookie);
+}
+
+async function claimSignupEmail(req, res, proof, email, identity) {
+  const result = await signupEmail.claim(proof, email, identity);
+  if (result === "ok") return true;
+  if (result === "limited") {
+    json(res, 429, { error: "This IP address already has two accounts or pending requests. Contact your school admin." });
+  } else if (result === "duplicate") {
+    json(res, 409, { error: "That email or phone number is already connected to an account or request." });
+  } else {
+    json(res, 403, { error: "Verify your email again before continuing." });
   }
-  if (BLOCK_DUPLICATE_SIGNUP_IPS && sourceIp && !DUPLICATE_SIGNUP_IP_ALLOWLIST.has(sourceIp)) {
-    const ipUsedByUser = users.some((entry) => normalizeIpAddress(entry && (entry.sourceIp || entry.lastLoginIp)) === sourceIp);
-    if (ipUsedByUser) return "An account has already been created from this IP address.";
-    const ipUsedByRequest = requests.some((entry) =>
-      activeAccountRequestForIdentity(entry) && normalizeIpAddress(entry && entry.sourceIp) === sourceIp
-    );
-    if (ipUsedByRequest) return "This IP address already has an active account request.";
+  return false;
+}
+
+async function notifySignupAdmins(kind, subject, body, options) {
+  try {
+    if (await signupEmail.reserveAdminNotice(kind)) await notifyAdminEmails(subject, body, options);
+  } catch (error) {
+    console.error("Account notification:", safeErrorMessage(error));
+  }
+}
+
+function registeredNamesForIp(users, requests, value) {
+  const ip = normalizeIpAddress(value);
+  if (!ip) return [];
+  return [...new Set([
+    ...users.filter((entry) => normalizeIpAddress(entry.sourceIp) === ip),
+    ...requests.filter((entry) => ["pending", "reviewing"].includes(entry.status) &&
+      activeAccountRequestForIdentity(entry) && normalizeIpAddress(entry.sourceIp) === ip),
+  ].map((entry) => String(entry.username || "").toLowerCase()).filter(Boolean))];
+}
+
+function duplicateAccountIdentityError(users = [], requests = [], identity = {}) {
+  const email = normalizeSignupEmail(identity.email);
+  const phone = normalizePhoneNumber(identity.phone);
+  const activeRequests = requests.filter(activeAccountRequestForIdentity);
+  if (email) {
+    if (users.some((entry) => normalizeSignupEmail(entry.email) === email)) return "That email is already connected to an account.";
+    if (activeRequests.some((entry) => normalizeSignupEmail(entry.email) === email)) return "That email already has an active account request.";
+  }
+  if (phone) {
+    if (users.some((entry) => normalizePhoneNumber(entry.phone) === phone)) return "That phone number is already connected to an account.";
+    if (activeRequests.some((entry) => normalizePhoneNumber(entry.phone) === phone)) return "That phone number already has an active account request.";
   }
   return "";
 }
@@ -9165,8 +9338,10 @@ function normalizeUsername(username) {
 function normalizePhoneNumber(phone) {
   const value = String(phone || "").trim();
   if (!value) return "";
-  const digits = value.replace(/[^\d]/g, "");
-  return digits.length >= 7 ? digits : "";
+  let digits = value.replace(/[^\d]/g, "");
+  if (digits.startsWith("00")) digits = digits.slice(2);
+  if (/^(?:91|0)[6-9]\d{9}$/.test(digits)) digits = digits.slice(-10);
+  return digits.length >= 7 && digits.length <= 15 ? digits : "";
 }
 
 function normalizeCurrency(currency) {

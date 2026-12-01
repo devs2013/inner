@@ -76,6 +76,18 @@
           <p id="passwordResetCompleteStatus" class="inline-status"></p>
         </form>
 
+        <form id="signupEmailForm" class="login-panel request-panel hidden">
+          <div>
+            <h2 id="signupEmailHeading">Verify your email</h2>
+            <p id="signupEmailHelp">We’ll email you a link. Open it to continue your signup.</p>
+          </div>
+          <label id="signupVerificationEmailField">Email address<input id="signupVerificationEmail" type="email" autocomplete="email" maxlength="120" required /></label>
+          <p id="signupVerificationDomainHint" class="panel-note hidden"></p>
+          <button id="signupEmailButton" class="primary-button" type="submit">Send verification link</button>
+          <button id="signupEmailBackButton" class="ghost-button" type="button">Back to sign in</button>
+          <p id="signupEmailMessage" class="inline-status" role="status" aria-live="polite"></p>
+        </form>
+
         <form id="accountRequestForm" class="login-panel request-panel hidden">
           <div>
             <h2>Request a student account</h2>
@@ -84,7 +96,7 @@
           <label>Username<input id="requestUsername" autocomplete="username" placeholder="your-name" required /></label>
           <label>Display name<input id="requestDisplayName" autocomplete="name" /></label>
           <div class="split-fields">
-            <label>Email<input id="requestEmail" type="email" autocomplete="email" placeholder="you@example.com" /></label>
+            <label>Verified email<input id="requestEmail" type="email" autocomplete="email" readonly required /></label>
             <label>Phone<input id="requestPhone" type="tel" autocomplete="tel" placeholder="+1 555 000 0000" /></label>
           </div>
           <p id="requestEmailDomainHint" class="panel-note hidden"></p>
@@ -105,7 +117,7 @@
           <label>Username<input id="signupUsername" autocomplete="username" placeholder="your-name" /></label>
           <label>Display name<input id="signupDisplayName" autocomplete="name" /></label>
           <div class="split-fields">
-            <label>Email<input id="signupEmail" type="email" autocomplete="email" placeholder="you@example.com" /></label>
+            <label>Verified email<input id="signupEmail" type="email" autocomplete="email" readonly required /></label>
             <label>Phone<input id="signupPhone" type="tel" autocomplete="tel" placeholder="+1 555 000 0000" /></label>
           </div>
           <p id="signupEmailDomainHint" class="panel-note hidden"></p>
@@ -1344,7 +1356,7 @@
     <script src="/i18n.js?v=246" defer></script>
     <script src="/grade-utils.js?v=248" defer></script>
     <script src="/photo-palette.js?v=259" defer></script>
-    <script src="/app.js?v=273" defer></script>
+    <script src="/app.js?v=274" defer></script>
     <script src="/passkeys.js?v=270" defer></script>
     <script src="/google-login.js?v=265" defer></script>
     <script src="/grade-progression.js?v=252" defer></script>
