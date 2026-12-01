@@ -117,8 +117,21 @@ test("JSON primitives, arrays, oversized credentials and large bodies are reject
     const response = await fetch(`${origin}/api/login`, { method: "POST", body });
     assert.equal(response.status, 400);
   }
-  const response = await fetch(`${origin}/api/login`, { method: "POST", body: "a".repeat(1024 * 1024 + 1) });
-  assert.equal(response.status, 413);
+  // Send the oversized length before the body so this checks early rejection
+  // without racing the server's close against a concurrent request upload.
+  const status = await new Promise((resolve, reject) => {
+    const request = httpRequest(origin + "/api/login", {
+      method: "POST",
+      headers: { "Content-Length": 1024 * 1024 + 1 },
+    }, response => {
+      response.resume();
+      response.on("end", () => resolve(response.statusCode));
+    });
+    request.on("error", reject);
+    request.setTimeout(3000, () => request.destroy(new Error("Expected rejection")));
+    request.flushHeaders();
+  });
+  assert.equal(status, 413);
 });
 test("rate windows and limiter storage are bounded and cannot evict active limits", () => {
   assert.equal(app.consumeSecurityRate("test-window", 1, 100, 1000), true);
@@ -345,8 +358,9 @@ test("members cannot use privileged account and owner recovery endpoints", async
 });
 
 test("persistent sessions share records across instances and do not return after revocation", async () => {
-  const first = harness().app;
-  const second = harness().app;
+  const dataDir = await mkdtemp(path.join(tmpdir(), "connectifi-shared-sessions-"));
+  const first = harness({ INNER_DATA_DIR: dataDir }).app;
+  const second = harness({ INNER_DATA_DIR: dataDir }).app;
   const records = new Map();
   const collection = {
     async insertOne(record) { records.set(record._id, record); },
@@ -377,6 +391,7 @@ test("persistent sessions share records across instances and do not return after
     persistent: true,
   };
   try {
+    await writeFile(first.FILES.users, JSON.stringify([{ username: "alice", role: "member" }]));
     first.sessions.set(token, session);
     await first.insertSharedSession(token, session);
     await second.loadSharedSession(token);
@@ -388,6 +403,7 @@ test("persistent sessions share records across instances and do not return after
   } finally {
     first.websocketServer.close();
     second.websocketServer.close();
+    await rm(dataDir, { recursive: true, force: true });
   }
 });
 

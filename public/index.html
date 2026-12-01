@@ -12,7 +12,7 @@
     <link rel="icon" href="/assets/connectifi-mark-v255.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/styles.css?v=271" />
     <link rel="stylesheet" href="/reliability-finish.css?v=connectifi-244-forms-ui" />
-    <link rel="stylesheet" href="/ui-polish.css?v=271" />
+    <link rel="stylesheet" href="/ui-polish.css?v=277" />
     <link rel="stylesheet" href="/call-controls.css?v=1" />
     <link rel="stylesheet" href="/school.css?v=263" />
     <link rel="stylesheet" href="/connections.css?v=272" />
@@ -345,6 +345,7 @@
               <details class="message-more-menu dm-more-menu">
                 <summary aria-label="More direct message actions">+</summary>
                 <div class="message-more-menu-content">
+                  <button type="button" class="secondary-button compact-button dm-more-close">Close menu</button>
                   <label class="more-menu-action" for="dmAttachment">Attach file</label>
                   <input id="dmAttachment" class="menu-file-input" type="file" accept="image/*,video/*,audio/*" form="dmForm" />
                   <input id="dmSelfieInput" class="hidden" type="file" accept="image/*" capture="user" form="dmForm" />
@@ -442,8 +443,8 @@
           </div>
           <div id="secretMessageList" class="message-list" aria-live="polite"></div>
           <form id="secretMessageForm" class="composer">
-            <input id="secretMessageInput" maxlength="2000" placeholder="Write a secret message" autocomplete="off" />
-            <input id="secretMessageAttachment" type="file" accept="image/*,video/*,audio/*" />
+            <input id="secretMessageInput" aria-label="Secret message" maxlength="2000" placeholder="Write a secret message" autocomplete="off" />
+            <input id="secretMessageAttachment" aria-label="Attach a file to a secret message" type="file" accept="image/*,video/*,audio/*" />
             <button id="sendSecretMessageButton" class="primary-button" type="submit">Send</button>
           </form>
         </section>
@@ -569,7 +570,7 @@
             </select>
             <label class="switch-row upload-private-toggle"><input id="privateUpload" type="checkbox" /><span>Private</span></label>
             <div class="file-upload-actions">
-              <button id="uploadButton" class="primary-button" type="submit">Upload</button>
+              <button id="uploadButton" class="primary-button" type="submit" disabled>Upload</button>
               <button id="takePhotoButton" class="secondary-button" type="button" data-i18n="Take photo">Take photo</button>
               <button id="pauseUploadButton" class="secondary-button hidden" type="button" disabled>Pause upload</button>
             </div>
@@ -745,13 +746,13 @@
             </div>
           </div>
           <form id="publicBrowserForm" class="upload-bar invite-join-bar public-browser-bar">
-            <input id="publicBrowserUrl" maxlength="700" placeholder="Search or paste a website link" autocomplete="off" />
+            <input id="publicBrowserUrl" aria-label="Website URL or search" maxlength="700" placeholder="Search or paste a website link" autocomplete="off" />
             <button id="publicBrowserOpenButton" class="primary-button" type="submit">Open</button>
             <button id="publicBrowserFullTabButton" class="secondary-button" type="button">Full tab</button>
             <button id="publicBrowserShareButton" class="ghost-light-button" type="button">Share</button>
           </form>
           <div class="upload-bar public-browser-share-bar">
-            <input id="publicBrowserShareTitle" maxlength="120" placeholder="Optional title for this link" autocomplete="off" />
+            <input id="publicBrowserShareTitle" aria-label="Link title" maxlength="120" placeholder="Optional title for this link" autocomplete="off" />
             <select id="publicBrowserShareType" aria-label="Browser share type">
               <option value="link">Link</option>
               <option value="doc">Doc</option>
@@ -877,7 +878,7 @@
             <section id="moderatorStrikesPanel" class="status-panel moderator-strikes-panel">
               <div class="panel-title-row"><div><h3>Account controls</h3><p class="panel-note">Search an account, then use only the controls granted by the owner admin.</p></div></div>
               <form id="moderatorAccountSearchForm" class="upload-bar">
-                <input id="moderatorAccountSearch" maxlength="120" placeholder="Search username, display name, or email" autocomplete="off" />
+                <input id="moderatorAccountSearch" aria-label="Search accounts" maxlength="120" placeholder="Search username, display name, or email" autocomplete="off" />
                 <button id="moderatorAccountSearchButton" class="secondary-button" type="submit">Search</button>
               </form>
               <div id="moderatorAccountList" class="account-list compact-list"></div>
@@ -1369,7 +1370,7 @@
     <script src="/i18n.js?v=246" defer></script>
     <script src="/grade-utils.js?v=248" defer></script>
     <script src="/photo-palette.js?v=259" defer></script>
-    <script src="/app.js?v=275" defer></script>
+    <script src="/app.js?v=277" defer></script>
     <script src="/academics.js?v=275" defer></script>
     <script src="/passkeys.js?v=270" defer></script>
     <script src="/google-login.js?v=276" defer></script>
@@ -1377,7 +1378,7 @@
     <script src="/connections.js?v=248" defer></script>
     <script src="/announcement-composer.js?v=247" defer></script>
     <script src="/resumable-uploads.js?v=272" defer></script>
-    <script src="/questionnaires.js?v=275" defer></script>
+    <script src="/questionnaires.js?v=277" defer></script>
     <script src="/school.js?v=272" defer></script>
     <script src="/student-contacts.js?v=263" defer></script>
     <script src="/study-notes/core.js?v=260" defer></script>

@@ -968,12 +968,24 @@ function bindEvents() {
   });
   els.fileInput.addEventListener("change", () => {
     updateFilePickerSummary();
+    updateControls();
     renderUploadQueue();
   });
   els.fileList.addEventListener("dragover", (event) => event.preventDefault());
   els.fileList.addEventListener("drop", handleFileDrop);
   els.messageInput.addEventListener("input", () => sendTyping("messages", state.selectedRoomId || "main"));
   els.dmInput.addEventListener("input", () => sendTyping("dms", state.selectedDmUser || ""));
+  const dmActions = document.querySelector("#dmsView .dm-more-menu");
+  const closeDmActions = () => {
+    dmActions.open = false;
+    focusWithoutJump(dmActions.querySelector("summary"));
+  };
+  dmActions.querySelector(".dm-more-close").addEventListener("click", closeDmActions);
+  dmActions.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || !dmActions.open) return;
+    event.preventDefault();
+    closeDmActions();
+  });
   els.joinVoiceButton.addEventListener("click", () => joinVoice(false));
   els.joinVideoButton.addEventListener("click", () => joinVoice(true));
   els.leaveVoiceButton.addEventListener("click", leaveVoice);
@@ -6110,29 +6122,26 @@ function renderMessagesInner() {
 
       item.append(meta, body);
       appendMessageAttachment(item, message.attachment);
-      const actions = item.querySelector(":scope > .message-actions") || document.createElement("div");
-      if (!actions.parentElement) {
-        actions.className = "message-actions";
-        item.append(actions);
+      const disclosure = document.createElement("details");
+      disclosure.className = "room-message-actions";
+      const summary = document.createElement("summary");
+      summary.textContent = "Actions";
+      summary.setAttribute("aria-label", "Message actions");
+      const actions = document.createElement("div");
+      actions.className = "message-actions";
+      const reactions = document.createElement("div");
+      reactions.className = "room-message-reactions";
+      for (const reaction of ["like", "heart", "laugh", "helpful", "funny", "supportive"]) {
+        const users = message.reactions?.[reaction];
+        const count = Array.isArray(users) ? users.length : 0;
+        const reactionButton = document.createElement("button");
+        reactionButton.className = "ghost-light-button compact-button";
+        reactionButton.type = "button";
+        reactionButton.textContent = count ? reaction + " " + count : reaction;
+        reactionButton.setAttribute("aria-pressed", String(Boolean(count && users.includes(state.user.username))));
+        reactionButton.addEventListener("click", () => reactMessage(message.id, reaction));
+        (count ? reactions : actions).append(reactionButton);
       }
-      ["like", "heart", "laugh"].forEach((emoji) => {
-        const reactionButton = document.createElement("button");
-        reactionButton.className = "ghost-light-button compact-button";
-        reactionButton.type = "button";
-        const count = message.reactions && Array.isArray(message.reactions[emoji]) ? message.reactions[emoji].length : 0;
-        reactionButton.textContent = count ? `${emoji} ${count}` : emoji;
-        reactionButton.addEventListener("click", () => reactMessage(message.id, emoji));
-        actions.append(reactionButton);
-      });
-      ["helpful", "funny", "supportive"].forEach((emoji) => {
-        const reactionButton = document.createElement("button");
-        reactionButton.className = "ghost-light-button compact-button";
-        reactionButton.type = "button";
-        const count = message.reactions && Array.isArray(message.reactions[emoji]) ? message.reactions[emoji].length : 0;
-        reactionButton.textContent = count ? `${emoji} ${count}` : emoji;
-        reactionButton.addEventListener("click", () => reactMessage(message.id, emoji));
-        actions.append(reactionButton);
-      });
       if (!message.local) {
         const pinButton = document.createElement("button");
         pinButton.className = "ghost-light-button compact-button";
@@ -6184,7 +6193,9 @@ function renderMessagesInner() {
         deleteButton.addEventListener("click", () => deleteMessage(message.id));
         actions.append(deleteButton);
       }
-      item.append(actions);
+      disclosure.append(summary, actions);
+      if (reactions.childElementCount) item.append(reactions);
+      item.append(disclosure);
       const receipt = readReceiptText("messages", room.id, message);
       if (receipt) {
         const seen = document.createElement("small");
@@ -9698,7 +9709,7 @@ function updateControls() {
   els.fileInput.disabled = !filesEnabled;
   els.fileCategory.disabled = !filesEnabled;
   els.privateUpload.disabled = !filesEnabled;
-  els.uploadButton.disabled = !filesEnabled || Boolean(filesUploadController);
+  els.uploadButton.disabled = !filesEnabled || Boolean(filesUploadController) || !els.fileInput.files?.length;
   els.takePhotoButton.disabled = !filesEnabled || Boolean(filesUploadController);
   els.friendUserSelect.disabled = !friendsEnabled;
   els.sendFriendRequestButton.disabled = !friendsEnabled || !friendCandidatePeople().some((person) => !new Set((state.friends.friends || []).map((entry) => entry.username)).has(person.username));

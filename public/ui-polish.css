@@ -2255,11 +2255,13 @@ body[data-theme="glass"] .file-card {
 
   #dmsView .message-more-menu[open] .message-more-menu-content {
     position: fixed !important;
-    top: 338px !important;
+    top: auto !important;
+    bottom: max(14px, env(safe-area-inset-bottom)) !important;
     right: 14px !important;
     left: 14px !important;
     width: auto !important;
-    max-height: calc(100dvh - 368px) !important;
+    max-height: min(75dvh, 560px) !important;
+    overscroll-behavior: contain;
   }
 }
 
@@ -2412,5 +2414,38 @@ body[data-theme="glass"] textarea::placeholder {
   #loginView.login-shell:not(.hidden) .login-panel {
     width: 100% !important;
     max-width: 100% !important;
+  }
+}
+
+#messagesView:has(.message-more-menu[open]) > .jump-bottom-button,
+#dmsView:has(.message-more-menu[open]) > .jump-bottom-button { display: none !important; }
+
+.room-message-actions > summary {
+  display: list-item;
+  width: fit-content;
+  padding: 6px 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.room-message-actions[open] > .message-actions,
+.room-message-reactions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+#dmsView .dm-more-close { display: none; }
+
+@media (max-width: 700px) {
+  #dmsView .dm-more-close {
+    display: block;
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    justify-self: stretch;
+    background: var(--surface);
   }
 }

@@ -92,6 +92,9 @@ forms = [{ id: "results", title: "MUN results", kind: "mun", canManage: true, ca
 await context.window.refreshQuestionnaires(true);
 nodes.manageQuestionnaires.onclick();
 walk(body).find((node) => node.textContent === "Results").events.click();
+assert.equal(walk(body).some((node) => node.textContent === "1 response"), true);
+assert.equal(walk(body).find((node) => node.textContent === "Overview").attributes["aria-selected"], "true");
+walk(body).find((node) => node.textContent === "Summary").events.click();
 assert.equal(walk(body).filter((node) => node.tagName === "progress").length, 2);
 const individual = walk(body).find((node) => node.textContent === "Individual");
 individual.events.click();

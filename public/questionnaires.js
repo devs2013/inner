@@ -8,6 +8,7 @@
   const modalStack = [];
   let modalSequence = 0;
   const kinds = { questionnaire: "Questionnaire", signup: "Signup form", mun: "MUN signup", feedback: "Feedback form" };
+  const responseCount = (count) => count + " " + t(count === 1 ? "response" : "responses");
   const senderLabel = (form) => `${form.createdBy || "Unknown sender"}${form.createdByGrade ? ` (${form.createdByGrade})` : ""}`;
   const templates = {
     signup: { title: "Event signup", questions: [
@@ -160,7 +161,7 @@
         if (form.canEdit) actions.append(button("Edit response", () => answerForm(form)));
         if (form.closesAt) card.append(el("span", `${t("Closes at")}: ${new Date(form.closesAt).toLocaleString()}`, "panel-note"));
         if (form.canManage) {
-          card.append(el("span", `${form.responses.length} responses | ${form.pending.length} awaiting response`));
+          card.append(el("span", `${responseCount(form.responses.length)} | ${form.pending.length} awaiting response`));
           actions.append(button("Results", () => results(form)));
           if (!form.closed) actions.append(button("Close submissions", async () => {
             if (!window.confirm(`Close submissions for "${form.title}"?`)) return;
@@ -407,7 +408,7 @@
     const { dialog } = modal(`Results: ${form.title}`);
     dialog.append(el("p", `Sent by ${senderLabel(form)}`, "panel-note"));
     const toolbar = el("div", undefined, "questionnaire-results-toolbar");
-    toolbar.append(el("strong", `${form.responses.length} responses`));
+    toolbar.append(el("strong", responseCount(form.responses.length)));
     toolbar.append(button("Download CSV", () => {
       const rows = [["Username", "Grade", "Submitted at", ...form.questions.map((question) => question.label), "Form sender", "Sender class"], ...form.responses.map((response) => [response.username, response.grade, response.submittedAt, ...form.questions.map((question) => { const answer = response.answers[question.id]; return Array.isArray(answer) ? answer.join("; ") : answer || ""; }), form.createdBy || "", form.createdByGrade || ""])];
       const csv = rows.map((row) => row.map((value) => { let text = String(value); if (/^[\s]*[=+@-]/.test(text)) text = `'${text}`; return `"${text.replace(/"/g, '""')}"`; }).join(",")).join("\r\n");
@@ -487,7 +488,7 @@
             const count = form.responses.filter((response) => { const answer = response.answers[question.id]; return Array.isArray(answer) ? answer.includes(option) : answer === option; }).length;
             const row = el("div", undefined, "questionnaire-option-total");
             const progress = el("progress"); progress.max = Math.max(form.responses.length, 1); progress.value = count;
-            progress.setAttribute("aria-label", `${option}: ${count} of ${form.responses.length} responses`);
+            progress.setAttribute("aria-label", `${option}: ${count} of ${responseCount(form.responses.length)}`);
             row.append(el("span", option), progress, el("strong", String(count)));
             section.append(row);
           });
