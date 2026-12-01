@@ -148,3 +148,41 @@ test('a new destination-grade student invalidates an older balancing preview',as
  const saved=JSON.parse(await readFile(app.FILES.users));saved.push({username:'newdestination',role:'member',parentEmails:['parent@example.test'],grade:'9A',passwordHash:'new-destination'});await app.writeJson(app.FILES.users,saved);
  assert.equal((await approve(plan.id)).status,409);
 });
+
+test("Recent signups lists completed registrations newest first and limits access to Admin", async () => {
+  const open = {
+    ...users.find(user => user.username === "student0"), createdBy: "open-signup",
+    createdAt: "2026-11-15T11:00:00Z", email: "private@example.test", sourceIp: "192.0.2.12",
+  };
+  const approved = {
+    ...users.find(user => user.username === "student1"), createdBy: "admin2",
+    createdAt: "2026-11-15T13:00:00Z", accountRequestId: "approved-fixture",
+  };
+  await writeFile(app.FILES.users, JSON.stringify([
+    ...users.filter(user => !["student0", "student1"].includes(user.username)), open, approved,
+    { username: "manual", role: "member", createdBy: "admin2", createdAt: "2026-11-15T14:00:00Z" },
+    { username: "bad-date", role: "member", createdBy: "open-signup", createdAt: "unknown" },
+    ...Array.from({ length: 51 }, (_, i) => ({
+      username: "previous" + i, role: "member", createdBy: "open-signup",
+      createdAt: new Date(Date.UTC(2026, 10, 14, 0, i)).toISOString(),
+    })),
+  ]));
+  await writeFile(app.FILES.profiles, JSON.stringify({ student1: { displayName: "Approved student" } }));
+  await writeFile(app.FILES.accountRequests, JSON.stringify([{ id: "pending", username: "pending", status: "pending" }]));
+
+  const endpoint = "/api/admin/recent-signups";
+  for (const name of ["teacher", "student0"]) assert.equal((await call(name, endpoint)).status, 403);
+  const response = await call("admin2", endpoint);
+  assert.equal(response.status, 200);
+  const { signups } = response.data;
+  assert.equal(signups.length, 50);
+  assert.deepEqual(signups.slice(0, 2), [{
+    username: approved.username, displayName: "Approved student", grade: approved.grade,
+    createdAt: approved.createdAt, source: "approved-request",
+  }, {
+    username: open.username, displayName: open.username, grade: open.grade,
+    createdAt: open.createdAt, source: "open-signup",
+  }]);
+  assert.equal(signups[2].username, "previous50");
+  assert.equal(signups[49].username, "previous3");
+});

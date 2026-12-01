@@ -2005,6 +2005,24 @@ async function routeApi(req, res, requestUrl) {
     return json(res, 200, { user: safeUser(user, user), csrfToken: csrfTokenForRequest(req) });
   }
 
+  if (req.method === "GET" && pathname === "/api/admin/recent-signups") {
+    if (!canOwn(user)) return json(res, 403, { error: "Admin access required" });
+    const [users, profiles] = await Promise.all([readJson(FILES.users, []), readJson(FILES.profiles, {})]);
+    const signups = users
+      .filter(account => (account.createdBy === "open-signup" || account.accountRequestId) &&
+        Number.isFinite(Date.parse(account.createdAt)))
+      .sort((first, second) => Date.parse(second.createdAt) - Date.parse(first.createdAt))
+      .slice(0, 50)
+      .map(account => ({
+        username: account.username,
+        displayName: String(profiles[account.username]?.displayName || account.username).trim().slice(0, 80),
+        grade: normalizeGrade(account.grade),
+        createdAt: account.createdAt,
+        source: account.accountRequestId ? "approved-request" : "open-signup",
+      }));
+    return json(res, 200, { signups });
+  }
+
   if (req.method === "GET" && pathname === "/api/state") {
     // Skip control-panel-only records during login. They are fetched when an
     // authorized administrator actually opens the relevant control panel.

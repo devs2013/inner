@@ -4,14 +4,68 @@
   const identity=()=>`${state.user?.username}:${state.csrfToken}`;
   const text=(tag,value)=>{const node=document.createElement(tag);node.textContent=value;return node;};
   const now=new Date();el('gradeProgressionCycle').value=`${now.getFullYear()}-${now.getFullYear()+1}`;
-  function tab(grades){
-    panel.hidden=!grades;el('gradeAdminControls').hidden=grades;
-    el('adminControlsTab').setAttribute('aria-selected',String(!grades));el('gradeProgressionTab').setAttribute('aria-selected',String(grades));
-    el('adminControlsTab').tabIndex=grades?-1:0;el('gradeProgressionTab').tabIndex=grades?0:-1;
-    if(grades)void refresh();
+  const tabs = [
+    { button: el('adminControlsTab'), content: el('gradeAdminControls') },
+    { button: el('gradeProgressionTab'), content: panel, load: refresh },
+    { button: el('recentSignupsTab'), content: el('recentSignupsPanel'), load: refreshSignups },
+  ];
+  const signups = el('recentSignupsList'), signupStatus = el('recentSignupsStatus');
+  const signupRefresh = el('refreshRecentSignups');
+  let signupRequest = 0;
+
+  function activateTab(index) {
+    tabs.forEach(({ button, content }, current) => {
+      const active = index === current;
+      button.setAttribute('aria-selected', String(active));
+      button.tabIndex = active ? 0 : -1;
+      content.hidden = !active;
+    });
+    void tabs[index].load?.();
   }
-  el('adminControlsTab').onclick=()=>tab(false);el('gradeProgressionTab').onclick=()=>tab(true);
-  for(const button of [el('adminControlsTab'),el('gradeProgressionTab')])button.onkeydown=(event)=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(event.key)){event.preventDefault();const grades=event.key==='End'||(event.key!=='Home'&&button===el('adminControlsTab'));tab(grades);el(grades?'gradeProgressionTab':'adminControlsTab').focus();}};
+  tabs.forEach(({ button }, index) => {
+    button.onclick = () => activateTab(index);
+    button.onkeydown = event => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      const step = event.key === 'ArrowRight' ? 1 : -1;
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+        : (index + step + tabs.length) % tabs.length;
+      activateTab(next);
+      tabs[next].button.focus();
+    };
+  });
+
+  async function refreshSignups() {
+    if (!state.loggedIn || !hasAdminPanelAccess()) return;
+    const request = ++signupRequest, who = identity();
+    const current = () => request === signupRequest && state.loggedIn && who === identity();
+    signupRefresh.disabled = true;
+    signupStatus.textContent = 'Loading recent signups…';
+    try {
+      const data = await api('/api/admin/recent-signups');
+      if (!current()) return;
+      const rows = data.signups.map(signup => {
+        const row = text('li', '');
+        row.className = 'account-card';
+        const date = text('time', new Date(signup.createdAt).toLocaleString());
+        date.dateTime = signup.createdAt;
+        row.append(text('strong', signup.displayName || signup.username), text('span', '@' + signup.username),
+          text('span', signup.grade ? 'Current class ' + signup.grade : 'Class unavailable'),
+          text('span', signup.source === 'approved-request' ? 'Approved request' : 'Open signup'), date);
+        return row;
+      });
+      signups.replaceChildren(...rows);
+      signupStatus.textContent = rows.length ? '' : 'No completed signups yet.';
+    } catch (error) {
+      if (current()) {
+        signups.replaceChildren();
+        signupStatus.textContent = error.message;
+      }
+    } finally {
+      if (current()) signupRefresh.disabled = false;
+    }
+  }
+  signupRefresh.onclick = () => void refreshSignups();
   function render(next){
     plan=next;el('gradeProgressionPreview').replaceChildren();el('gradeProgressionConfirm').checked=false;
     el('approveGradeProgression').disabled=true;el('gradeProgressionApproval').hidden=!plan||plan.status!=='preview';
@@ -45,5 +99,5 @@
   function updateBanner(){const info=state.user?.graduation;el('graduationExportPanel').classList.toggle('hidden',!info);if(info)el('graduationExportDeadline').textContent=`Export by ${new Date(info.deleteAfter).toLocaleString()}. Your account will be deleted after this deadline.`;}
   el('exportGraduationChats').onclick=async()=>{const button=el('exportGraduationChats');button.disabled=true;const who=identity();try{const data=await api('/api/chats/export');if(who!==identity())return;const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'})),link=document.createElement('a');link.href=url;link.download='connectifi-chats.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),30000);el('graduationExportStatus').textContent='Chat export downloaded. Download attachment files separately before your deadline.';}catch(error){el('graduationExportStatus').textContent=error.message;}finally{button.disabled=false;}};
   window.ConnectifiGradesAdmin={updateBanner};
-  new MutationObserver(()=>{if(el('appView').classList.contains('hidden')){generation++;render(null);el('gradeGraduates').replaceChildren();status.textContent='';el('graduationExportPanel').classList.add('hidden');tab(false);}}).observe(el('appView'),{attributes:true,attributeFilter:['class']});
+  new MutationObserver(()=>{if(el('appView').classList.contains('hidden')){generation++;render(null);el('gradeGraduates').replaceChildren();status.textContent='';el('graduationExportPanel').classList.add('hidden');signupRequest++;signups.replaceChildren();signupStatus.textContent="";signupRefresh.disabled=false;activateTab(0);}}).observe(el('appView'),{attributes:true,attributeFilter:['class']});
 })();

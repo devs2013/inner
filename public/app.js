@@ -5545,6 +5545,7 @@ function setupAdminCollapsibles() {
       const target = els.adminView.querySelector(link.getAttribute("href"));
       if (!target) return;
       event.preventDefault();
+      document.getElementById("adminControlsTab").click();
       const panel = target.matches(".panel-form, .status-panel") ? target : target.querySelector(".panel-form, .status-panel");
       if (panel && typeof panel.expandAdminPanel === "function") panel.expandAdminPanel();
       target.scrollIntoView({ behavior: "smooth", block: "start" });

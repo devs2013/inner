@@ -1,7 +1,7 @@
-.grade-admin-tabs{display:flex;gap:20px;border-bottom:1px solid var(--line);margin:18px 0 24px}
+.grade-admin-tabs{display:flex;flex-wrap:wrap;gap:0 20px;border-bottom:1px solid var(--line);margin:18px 0 24px}
 .grade-admin-tabs button{background:transparent;color:var(--muted);border:0;border-bottom:2px solid transparent;border-radius:0;padding:12px 0;box-shadow:none}
 .grade-admin-tabs button[aria-selected=true]{border-bottom-color:var(--accent);color:var(--accent);font-weight:600}
-#gradeAdminControls[hidden],#gradeProgressionPanel[hidden],#gradeProgressionApproval[hidden]{display:none!important}
+#gradeAdminControls[hidden],#recentSignupsPanel[hidden],#gradeProgressionPanel[hidden],#gradeProgressionApproval[hidden]{display:none!important}
 .grade-progression-panel{padding:24px;background:var(--surface);border:1px solid var(--line);border-radius:6px;color:var(--ink)}
 .grade-progression-toolbar{display:flex;align-items:end;gap:16px;flex-wrap:wrap;margin:24px 0 12px}
 .grade-progression-toolbar label{display:grid;gap:6px;min-width:180px;max-width:100%}
@@ -12,3 +12,6 @@
 #gradeProgressionApproval{border-top:1px solid var(--line);padding:20px 0;margin-top:12px}
 #gradeProgressionApproval .switch-row{margin-bottom:16px}
 @media(max-width:650px){.grade-progression-panel{padding:16px}.grade-roster-columns{grid-template-columns:1fr}.grade-progression-toolbar{align-items:stretch;flex-direction:column}}
+
+.recent-signups-list{margin:0;padding:0;list-style:none}
+.recent-signups-list time{color:var(--muted)}
