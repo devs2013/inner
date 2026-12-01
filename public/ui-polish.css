@@ -274,6 +274,30 @@ summary:focus-visible {
   padding: 16px 4px 2px;
 }
 
+@media (max-width: 860px) {
+  #appView .sidebar {
+    gap: 12px;
+    padding-bottom: calc(16px + env(safe-area-inset-bottom)) !important;
+  }
+
+  #appView .sidebar > .nav-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    align-content: start;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+
+  #appView .sidebar-footer {
+    flex: none;
+    margin-top: 0;
+  }
+
+  #logoutButton {
+    min-height: 44px;
+  }
+}
+
 #appView .topbar {
   min-height: 72px;
   padding: 14px clamp(16px, 3vw, 30px) !important;
