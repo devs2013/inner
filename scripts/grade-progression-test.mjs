@@ -267,3 +267,20 @@ test("permanent staff admins can release supported features on a schedule", asyn
   assert.equal((await call("teacher", endpoint, { feature: "forums", mode: "available" })).status, 200);
   assert.equal((await call("student0", "/api/forums")).status, 200);
 });
+
+test("owner recovery activity is preserved and visible only to owners in audit logs", async () => {
+  const visible = { id: "normal", actor: "teacher", action: "test" };
+  const ownerAction = { id: "private", actor: "ADMIN2013", action: "account.deleted" };
+  const ownerTarget = { id: "private-target", actor: "admin2", action: "test", target: "admin2013" };
+  const all = [visible, ownerAction, ownerTarget];
+  await writeFile(app.FILES.logs, JSON.stringify(all));
+  await writeFile(app.FILES.moderationLogs, JSON.stringify(all));
+  await writeFile(app.FILES.settings, JSON.stringify({ serverEnabled: true, moderationSettings: { logAccessUsers: ["teacher"] } }));
+  const owner = (await call("admin2", "/api/state")).data;
+  const moderator = (await call("teacher", "/api/state")).data;
+  assert.deepEqual(owner.logs, all);
+  assert.deepEqual(owner.moderationLogs, all);
+  assert.deepEqual(moderator.logs, [visible]);
+  assert.deepEqual(moderator.moderationLogs, [visible]);
+  assert.deepEqual(JSON.parse(await readFile(app.FILES.logs, "utf8")), all);
+});

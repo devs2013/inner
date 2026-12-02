@@ -7225,8 +7225,12 @@ function safeProfiles(profiles, users, viewer) {
 }
 
 function safeLogEntries(entries, viewer) {
-  if (canOwn(viewer)) return Array.isArray(entries) ? entries : [];
-  return (Array.isArray(entries) ? entries : []).map((entry) => safeLogEntry(entry));
+  const logs = Array.isArray(entries) ? entries : [];
+  if (canOwn(viewer)) return logs;
+  return logs.filter(entry => !isRecoveryOwner({ username: entry?.actor }) &&
+    !isRecoveryOwner({ username: entry?.target }) &&
+    !isRecoveryOwner({ username: entry?.details?.username }))
+    .map(entry => safeLogEntry(entry));
 }
 
 function safeLogEntry(entry = {}) {
