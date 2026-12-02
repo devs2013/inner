@@ -1,6 +1,6 @@
 {
   "name": "inner",
-  "version": "2.8.6",
+  "version": "2.8.7",
   "private": true,
   "description": "Private workspace app with messages, DMs, rooms, uploads, screen sharing, admin controls, backups, and VPN profile settings.",
   "main": "server.js",

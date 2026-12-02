@@ -274,6 +274,19 @@ summary:focus-visible {
   padding: 16px 4px 2px;
 }
 
+#appView #featureReleasesView.view.active {
+  display: grid !important;
+  height: auto !important;
+  grid-template-rows: auto auto auto !important;
+  align-content: start;
+}
+
+#featureReleasesView > :is(.panel-form, .account-list) {
+  min-width: 0;
+  width: 100%;
+  max-width: 760px;
+}
+
 @media (max-width: 860px) {
   #appView .sidebar {
     gap: 12px;

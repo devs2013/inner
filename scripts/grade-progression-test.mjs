@@ -231,3 +231,31 @@ test("server-managed owner uses a session-only password login and controls privi
   const saved = JSON.parse(await readFile(app.FILES.users, "utf8"));
   assert.ok(saved.every(user => !["other-admin", "admin2"].includes(user.username)));
 });
+
+test("permanent staff admins can release supported features on a schedule", async () => {
+  const endpoint = "/api/admin/feature-releases";
+  const releaseAt = new Date(clock + 60000).toISOString();
+  const scheduled = { feature: "forums", mode: "scheduled", releaseAt };
+  assert.equal((await call("teacher", endpoint, scheduled)).status, 403);
+  assert.equal((await call("student0", endpoint, scheduled)).status, 403);
+  assert.equal((await call("admin2", endpoint, scheduled, { "X-CSRF-Token": "bad" })).status, 403);
+  const staff = users.find(user => user.username === "teacher");
+  staff.role = "admin";
+  staff.tempAdminUntil = releaseAt;
+  await writeFile(app.FILES.users, JSON.stringify(users));
+  assert.equal((await call("teacher", endpoint, scheduled)).status, 403);
+  staff.tempAdminUntil = "";
+  await writeFile(app.FILES.users, JSON.stringify(users));
+  assert.equal((await call("teacher", endpoint, { ...scheduled, feature: "admin" })).status, 400);
+  assert.equal((await call("teacher", endpoint, { ...scheduled, releaseAt: new Date(clock).toISOString() })).status, 400);
+  assert.equal((await call("teacher", endpoint, scheduled)).status, 200);
+  assert.equal((await call("student0", "/api/forums")).status, 403);
+  assert.equal((await call("admin2", "/api/forums")).status, 200);
+  assert.equal((await call("student0", "/api/state?fast=1")).data.featureReleases.forums.releaseAt, releaseAt);
+  clock += 60000;
+  assert.equal((await call("student0", "/api/forums")).status, 200);
+  assert.equal((await call("teacher", endpoint, { feature: "forums", mode: "hidden" })).status, 200);
+  assert.equal((await call("student0", "/api/forums")).status, 403);
+  assert.equal((await call("teacher", endpoint, { feature: "forums", mode: "available" })).status, 200);
+  assert.equal((await call("student0", "/api/forums")).status, 200);
+});

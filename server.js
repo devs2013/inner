@@ -124,6 +124,7 @@ const FILES = {
   attendance: path.join(DATA_DIR, "attendance.json"),
   questionnaires: path.join(DATA_DIR, "questionnaires.json"),
   academics: path.join(DATA_DIR, "academics.json"),
+  featureReleases: path.join(DATA_DIR, "feature-releases.json"),
   readReceipts: path.join(DATA_DIR, "read-receipts.json"),
   moderationLogs: path.join(DATA_DIR, "moderation-logs.json"),
   logs: path.join(DATA_DIR, "logs.json"),
@@ -218,6 +219,12 @@ const configuredRecoveryHash = firstEnvValue("INNER_ADMIN2013_PASSWORD_HASH");
 const recoveryOwnerHash = /^[a-f0-9]{32}:[a-f0-9]{128}$/.test(configuredRecoveryHash) ? configuredRecoveryHash : "";
 const builtInManagerUsernames = new Set(["admin", "admin2", "hmd", "dev", RECOVERY_OWNER]);
 const ownerUsernames = new Set(["admin", "admin2"]);
+const releasableFeatures = new Map([
+  ["forums", "Forums"], ["notes", "Personal Notes and Study Notes"], ["feedback", "Teacher feedback"],
+  ["recall", "Recall Run"], ["voice", "Calls"], ["screen", "Screen sharing"],
+]);
+let releaseWrites = Promise.resolve();
+let releaseCache;
 
 const mimeTypes = {
   ".html": "text/html; charset=utf-8",
@@ -984,7 +991,7 @@ async function route(req, res) {
     pathname = decodeURIComponent(requestUrl.pathname);
   } catch { return text(res, 400, "Invalid request URL"); }
 
-  const appPaths = new Set(['/', '/messages', '/dms', '/secret', '/friends', '/profile', '/store', '/files', '/notes', '/forums', '/academics', '/feedback', '/google-workspace', '/google-docs', '/docs', '/slides', '/sheets', '/browser', '/chess', '/voice', '/screen', '/moderation', '/domain', '/admin', '/hmd', '/ptm']);
+  const appPaths = new Set(['/', '/messages', '/dms', '/secret', '/friends', '/profile', '/store', '/files', '/notes', '/forums', '/academics', '/feedback', '/feature-releases', '/google-workspace', '/google-docs', '/docs', '/slides', '/sheets', '/browser', '/chess', '/voice', '/screen', '/moderation', '/domain', '/admin', '/hmd', '/ptm']);
   if ((req.method === "GET" || req.method === "HEAD") && appPaths.has(pathname)) {
     return serveStatic(req, res, path.join(PUBLIC_DIR, "index.html"));
   }
@@ -2049,6 +2056,49 @@ async function routeApi(req, res, requestUrl) {
     return json(res, 200, { signups });
   }
 
+  if (req.method === "POST" && pathname === "/api/admin/feature-releases") {
+    const actor = await readSessionAccount(user.username);
+    if (!isPermanentAdmin(actor)) return json(res, 403, { error: "Permanent admin access required" });
+    if (!consumeSecurityRate("feature-release:" + user.username, 30, 60000)) {
+      return json(res, 429, { error: "Too many release changes. Try again in a minute." });
+    }
+    const body = await readJsonBody(req);
+    const { feature, mode } = body;
+    if (!releasableFeatures.has(feature) || !["available", "hidden", "scheduled"].includes(mode)) {
+      return json(res, 400, { error: "Choose a feature and availability" });
+    }
+    const when = mode === "scheduled" && typeof body.releaseAt === "string" ? Date.parse(body.releaseAt) : NaN;
+    if (mode === "scheduled" && (!Number.isFinite(when) || when <= Date.now())) {
+      return json(res, 400, { error: "Choose a future release time" });
+    }
+    const releaseAt = mode === "scheduled" ? new Date(when).toISOString() : "";
+    const save = releaseWrites.then(async () => {
+      let releases;
+      if (persistence.ready) {
+        const key = "data." + feature;
+        const update = mode === "available" ? { $unset: { [key]: "" } } : { $set: { [key]: { mode, releaseAt } } };
+        await persistence.json.updateOne(
+          { _id: jsonStorageKey(FILES.featureReleases) },
+          { ...update, $currentDate: { updatedAt: true } },
+          { upsert: mode !== "available" }
+        );
+        releases = cleanFeatureReleases(await readJson(FILES.featureReleases, {}));
+      } else {
+        releases = cleanFeatureReleases(await readJson(FILES.featureReleases, {}));
+        if (mode === "available") delete releases[feature];
+        else releases[feature] = { mode, releaseAt };
+        await writeJson(FILES.featureReleases, releases);
+      }
+      releaseCache = { expiresAt: Date.now() + 2000, rules: Promise.resolve(releases) };
+      broadcast({ type: "feature-releases:update", releases });
+      return releases;
+    });
+    releaseWrites = save.catch(() => {});
+    const releases = await save;
+    await addSystemLog("feature.release.updated", user.username, { feature, mode, releaseAt }, req);
+    return json(res, 200, { releases });
+  }
+
   if (req.method === "GET" && pathname === "/api/state") {
     // Skip control-panel-only records during login. They are fetched when an
     // authorized administrator actually opens the relevant control panel.
@@ -2086,6 +2136,7 @@ async function routeApi(req, res, requestUrl) {
       plugins,
       automod,
       announcements,
+      featureReleases,
     ] = await readWorkspaceRecords([
       record(FILES.settings, {}),
       record(FILES.rooms, []),
@@ -2118,6 +2169,7 @@ async function routeApi(req, res, requestUrl) {
       canDev(user) && !fastState ? record(FILES.plugins, []) : [],
       canModerate(user) && !fastState ? record(FILES.automod, {}) : {},
       record(FILES.announcements, []),
+      record(FILES.featureReleases, {}),
     ]);
     const rooms = roomsWithRoster(storedRooms, users, academicSettings);
     if (clearExpiredUserRestrictions(users)) {
@@ -2141,6 +2193,7 @@ async function routeApi(req, res, requestUrl) {
       csrfToken: csrfTokenForRequest(req),
       user: safeUser(users.find(entry => entry.username === user.username) || user, user),
       settings: safeSettings(settings, user),
+      featureReleases: cleanFeatureReleases(featureReleases),
       rtcConfig: await buildRtcConfigForRequest(req),
       rtcStatus: buildRtcStatus(),
       uploadConfig: safeUploadConfig(settings),
@@ -2185,6 +2238,10 @@ async function routeApi(req, res, requestUrl) {
   }
 
   if (pathname === "/api/academics" || pathname.startsWith("/api/academics/")) {
+    if (req.method === "POST" && pathname.endsWith("/feedback")) {
+      const blocked = await releaseError("feedback", user);
+      if (blocked) return json(res, 403, { error: blocked });
+    }
     if (req.method === "POST" && !consumeSecurityRate("academic:" + user.username, 45, 60000)) {
       return json(res, 429, { error: "Too many changes. Try again in a minute." });
     }
@@ -2553,8 +2610,14 @@ async function routeApi(req, res, requestUrl) {
     return json(res, 200, { announcements: safeAnnouncements(next, user, rooms) });
   }
 
-  if (pathname === "/api/notes") return personalNotes.handle(req, res, user.username);
+  if (pathname === "/api/notes") {
+    const blocked = await releaseError("notes", user);
+    if (blocked) return json(res, 403, { error: blocked });
+    return personalNotes.handle(req, res, user.username);
+  }
   if (pathname === "/api/forums" || pathname.startsWith("/api/forums/")) {
+    const blocked = await releaseError("forums", user);
+    if (blocked) return json(res, 403, { error: blocked });
     return forums.handle(req, res, requestUrl, user, shutdownSettings);
   }
 
@@ -9347,7 +9410,42 @@ function featureBlocked(settings, feature, user, context = {}) {
   return `${label} disabled${roomText} until ${new Date(lock.disabledUntil).toLocaleString()}${lock.reason ? `: ${lock.reason}` : ""}`;
 }
 
+function isPermanentAdmin(user) {
+  return effectiveRole(user) === "admin" && !user.tempAdminUntil;
+}
+
+function cleanFeatureReleases(value) {
+  const rules = {};
+  for (const key of releasableFeatures.keys()) {
+    const rule = value?.[key];
+    if (rule?.mode === "hidden") rules[key] = { mode: "hidden", releaseAt: "" };
+    if (rule?.mode === "scheduled" && typeof rule.releaseAt === "string" && Number.isFinite(Date.parse(rule.releaseAt))) {
+      rules[key] = { mode: "scheduled", releaseAt: rule.releaseAt };
+    }
+  }
+  return rules;
+}
+
+async function releaseError(feature, user) {
+  if (isPermanentAdmin(user)) return "";
+  if (!releaseCache || releaseCache.expiresAt <= Date.now()) {
+    releaseCache = {
+      expiresAt: Date.now() + 2000,
+      rules: readJson(FILES.featureReleases, {}).then(cleanFeatureReleases),
+    };
+  }
+  const rule = (await releaseCache.rules)[feature];
+  if (rule?.mode === "hidden" || (rule?.mode === "scheduled" && Date.parse(rule.releaseAt) > Date.now())) {
+    return `${releasableFeatures.get(feature)} is not available yet`;
+  }
+  return "";
+}
+
 async function featureGateError(settings, feature, user, context = {}) {
+  if (feature === "voice" || feature === "screen") {
+    const releaseBlock = await releaseError(feature, user);
+    if (releaseBlock) return releaseBlock;
+  }
   const ownerCheckinBlock = ownerCheckinFeatureBlocked(settings, feature, user);
   if (ownerCheckinBlock) return ownerCheckinBlock;
   const blocked = featureBlocked(settings, feature, user, context);
@@ -11640,6 +11738,7 @@ async function createBackup(username) {
       automod,
       questionnaires: await readJson(FILES.questionnaires, []),
       academics: await readJson(FILES.academics, {}),
+      featureReleases: await readJson(FILES.featureReleases, {}),
       passkeys: await readJson(FILES.passkeys, []),
       passkeyPreferences: await readJson(FILES.passkeyPreferences, {}),
       gradeProgression: await readJson(FILES.gradeProgression, { plans: [], deleted: [] }),
@@ -11721,6 +11820,10 @@ async function restoreBackup(fileName, username) {
     await writeJson(file, data[key] === undefined ? fallback : data[key]);
   }
   if (data.academics) await writeJson(FILES.academics, data.academics);
+  if (data.featureReleases) {
+    await writeJson(FILES.featureReleases, cleanFeatureReleases(data.featureReleases));
+    releaseCache = undefined;
+  }
   if (data.personalNotes && Array.isArray(data.users)) {
     await personalNotes.restoreAccounts(data.users.map(user => user.username), data.personalNotes);
   }

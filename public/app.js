@@ -158,6 +158,7 @@ const viewRoutes = {
   notes: "/notes",
   academics: "/academics",
   feedback: "/feedback",
+  featureReleases: "/feature-releases",
   forums: "/forums",
   browser: "/browser",
   chess: "/chess",
@@ -173,6 +174,7 @@ const viewRoutes = {
 const els = {};
 const inputDrafts = new WeakMap();
 let inputDraftRestoreTimer = 0;
+let featureReleaseTimer = 0;
 
 document.addEventListener("DOMContentLoaded", () => {
   state.notificationsEnabled = getStoredFlag("innerNotifications");
@@ -319,6 +321,16 @@ function cacheElements() {
     "moderatorView",
     "domainView",
     "adminView",
+    "featureReleasesNavButton",
+    "featureReleasesForm",
+    "releaseFeature",
+    "releaseMode",
+    "releaseDateField",
+    "releaseDate",
+    "saveFeatureRelease",
+    "featureReleaseStatus",
+    "featureReleaseList",
+    "recallLauncher",
     "hmdView",
     "domainNavButton",
     "moderatorNavButton",
@@ -1068,6 +1080,9 @@ function bindEvents() {
   els.saveFeatureExemptionButton.addEventListener("click", saveFeatureExemption);
   if (els.cancelFeatureScheduleEditButton) els.cancelFeatureScheduleEditButton.addEventListener("click", resetFeatureScheduleEditor);
   if (els.featureVisibilityForm) els.featureVisibilityForm.addEventListener("submit", saveFeatureVisibility);
+  els.featureReleasesForm.addEventListener("submit", saveFeatureRelease);
+  els.releaseFeature.addEventListener("change", loadFeatureReleaseFields);
+  els.releaseMode.addEventListener("change", syncReleaseDateField);
   if (els.visibilityFeatureName) els.visibilityFeatureName.addEventListener("change", renderFeatureVisibility);
   if (els.secretMessagingForm) els.secretMessagingForm.addEventListener("submit", saveSecretMessaging);
   if (els.paywallForm) els.paywallForm.addEventListener("submit", savePaywall);
@@ -1598,6 +1613,7 @@ async function loadState() {
   state.user = data.user;
   state.csrfToken = data.csrfToken || state.csrfToken || "";
   state.settings = data.settings;
+  receiveFeatureReleases(data.featureReleases);
   state.uploadConfig = data.uploadConfig || state.uploadConfig;
   if (data.rtcConfig && Array.isArray(data.rtcConfig.iceServers)) {
     rtcConfig = data.rtcConfig;
@@ -1694,6 +1710,8 @@ async function hydrateAdminState() {
 
 function showLogin(message = "", options = {}) {
   state.loggedIn = false;
+  clearTimeout(featureReleaseTimer);
+  state.featureReleases = {};
   window.ConnectifiPersonalNotes?.signOut();
   window.ConnectifiForums?.signOut();
   window.ConnectifiAcademics?.clear();
@@ -1735,6 +1753,7 @@ function showView(viewName, options = {}) {
   if (!viewRoutes[viewName]) viewName = "dashboard";
   if (viewName === "domain" && !isOwner()) viewName = "dashboard";
   if (viewName === "admin" && !hasAdminPanelAccess()) viewName = "dashboard";
+  if (viewName === "featureReleases" && !isPermanentAdmin()) viewName = "dashboard";
   if (viewName === "moderator" && !isModerator()) viewName = "dashboard";
   if (viewName === "hmd" && !isDev()) viewName = "dashboard";
   if (viewName === "secret" && !secretMessagingEnabled()) viewName = "dashboard";
@@ -1746,6 +1765,10 @@ function showView(viewName, options = {}) {
   }
   state.activeView = viewName;
   if (viewName === 'chess') renderGames();
+  if (viewName === "featureReleases") {
+    loadFeatureReleaseFields();
+    renderFeatureReleaseList();
+  }
   if (viewName === "notes") void window.ConnectifiPersonalNotes?.load();
   if (viewName === "academics" || viewName === "feedback") void window.ConnectifiAcademics?.refresh();
   if (viewName === "forums") void window.ConnectifiForums?.open();
@@ -3186,6 +3209,90 @@ async function saveFeatureVisibility(event) {
   }
 }
 
+function releasePending(feature) {
+  if (isPermanentAdmin() || !feature) return false;
+  const rule = state.featureReleases?.[feature];
+  return rule?.mode === "hidden" || (rule?.mode === "scheduled" && Date.parse(rule.releaseAt) > Date.now());
+}
+
+function receiveFeatureReleases(rules, redraw = false) {
+  state.featureReleases = rules || {};
+  clearTimeout(featureReleaseTimer);
+  const now = Date.now();
+  const next = Math.min(...Object.values(state.featureReleases).map(rule => Date.parse(rule.releaseAt)).filter(time => time > now));
+  if (Number.isFinite(next)) {
+    featureReleaseTimer = setTimeout(() => {
+      if (state.loggedIn) receiveFeatureReleases(state.featureReleases, true);
+    }, Math.min(next - now, 2147483647));
+  }
+  if (!redraw || !state.loggedIn) return;
+  renderShell();
+  renderGames();
+  renderDmCall();
+  renderVoice();
+  renderScreen();
+  if (state.activeView === "files") renderFiles();
+  window.ConnectifiStudyNotes?.closeIfUnavailable?.();
+  if (state.activeView === "featureReleases") renderFeatureReleaseList();
+}
+
+function syncReleaseDateField() {
+  const scheduled = els.releaseMode.value === "scheduled";
+  els.releaseDateField.hidden = !scheduled;
+  els.releaseDateField.classList.toggle("hidden", !scheduled);
+  els.releaseDate.disabled = !scheduled;
+  els.releaseDate.required = scheduled;
+}
+
+function loadFeatureReleaseFields() {
+  const rule = state.featureReleases?.[els.releaseFeature.value];
+  const date = new Date(rule?.releaseAt || "");
+  els.releaseMode.value = rule?.mode === "hidden" || date > new Date() ? rule.mode : "available";
+  els.releaseDate.value = Number.isFinite(date.getTime()) && els.releaseMode.value === "scheduled"
+    ? new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
+  els.featureReleaseStatus.textContent = "";
+  syncReleaseDateField();
+}
+
+function renderFeatureReleaseList() {
+  const cards = [...els.releaseFeature.options].map(option => {
+    const rule = state.featureReleases?.[option.value];
+    if (rule?.mode === "hidden") return adminCard(option.textContent, "Hidden", []);
+    if (rule && Date.parse(rule.releaseAt) > Date.now()) {
+      return adminCard(option.textContent, "Scheduled", [formatDate(rule.releaseAt)]);
+    }
+    return adminCard(option.textContent, "Available", []);
+  });
+  els.featureReleaseList.replaceChildren(...cards);
+}
+
+async function saveFeatureRelease(event) {
+  event.preventDefault();
+  if (!isPermanentAdmin()) return;
+  const feature = els.releaseFeature.value;
+  const mode = els.releaseMode.value;
+  const date = new Date(els.releaseDate.value);
+  if (mode === "scheduled" && !(date > new Date())) {
+    els.featureReleaseStatus.textContent = "Choose a future release time.";
+    return;
+  }
+  const username = state.user.username;
+  els.saveFeatureRelease.disabled = true;
+  try {
+    const data = await api("/api/admin/feature-releases", {
+      method: "POST", json: { feature, mode, releaseAt: mode === "scheduled" ? date.toISOString() : "" },
+    });
+    if (state.loggedIn && state.user.username === username) {
+      receiveFeatureReleases(data.releases, true);
+      els.featureReleaseStatus.textContent = "Feature release saved.";
+    }
+  } catch (error) {
+    if (state.loggedIn && state.user.username === username) els.featureReleaseStatus.textContent = error.message;
+  } finally {
+    els.saveFeatureRelease.disabled = false;
+  }
+}
+
 async function saveSecretMessaging(event) {
   event.preventDefault();
   if (!isOwner()) return notify("Hardcoded admin owner access required");
@@ -3617,6 +3724,7 @@ function openSelectedGameInFrame(url = selectedGameLink().url) {
 }
 
 function renderGames() {
+  els.recallLauncher.classList.toggle("hidden", releasePending("recall"));
   if (!els.gameLauncherList) return;
   const links = gameLinks();
   if (!state.selectedGameUrl || !links.some((entry) => entry.url === state.selectedGameUrl)) {
@@ -3943,6 +4051,10 @@ function stopSessionKeepAlive() {
 }
 
 function handleSocketMessage(message) {
+  if (message.type === "feature-releases:update") {
+    receiveFeatureReleases(message.releases, true);
+    return;
+  }
   if (message.type === "hello") {
     state.clientId = message.clientId;
     state.peers = new Map((message.peers || []).map((peer) => [peer.id, peer]));
@@ -5296,6 +5408,7 @@ async function refreshStateFromServer() {
   state.user = data.user || state.user;
   window.ConnectifiGradesAdmin?.updateBanner();
   state.settings = data.settings || state.settings;
+  receiveFeatureReleases(data.featureReleases);
   state.rooms = data.rooms || state.rooms;
   state.messages = data.messages || state.messages;
   state.secretMessages = data.secretMessages || state.secretMessages;
@@ -5599,6 +5712,7 @@ function renderShell() {
   });
   syncPrivilegedNav();
   syncHiddenNav();
+  if (releasePending(viewFeature(state.activeView))) showView("dashboard");
   updateNotificationButton();
   if (!hasAdminPanelAccess() && state.activeView === "admin") showView("dashboard");
   if ((!isModerator() || isOwner()) && state.activeView === "moderator") showView("dashboard");
@@ -7375,8 +7489,8 @@ function renderFiles() {
     if (isLink) actions.append(accountButton("Share in a message", () => fillShareLink(file.url, file.originalName)));
     else actions.append(downloadButton);
     if (!isLink && window.ConnectifiStudyNotes?.supports(file.originalName)) {
-      actions.append(accountButton('Make notes', () => window.ConnectifiStudyNotes.open(file)),
-        accountButton('Play Recall Run', () => window.ConnectifiStudyNotes.open(file, 'game')));
+      if (!releasePending("notes")) actions.append(accountButton('Make notes', () => window.ConnectifiStudyNotes.open(file)));
+      if (!releasePending("recall")) actions.append(accountButton('Play Recall Run', () => window.ConnectifiStudyNotes.open(file, 'game')));
     }
     if (isOwner() || (isLink && file.user === state.user?.username)) {
       const deleteButton = document.createElement("button");
@@ -10814,6 +10928,7 @@ function scheduleTimeToMinutes(time) {
 }
 
 function featureAvailable(feature) {
+  if (releasePending(feature)) return false;
   if (isOwner()) return true;
   const checkin = state.settings.ownerCheckin || {};
   if (checkin.restrictionActive && Array.isArray(checkin.restrictedFeatures) && checkin.restrictedFeatures.includes(feature)) return false;
@@ -10835,6 +10950,7 @@ function secretMessagingEnabled() {
 }
 
 function lockMessage(feature) {
+  if (releasePending(feature)) return `${featureLabel(feature)} is not available yet`;
   const checkin = state.settings.ownerCheckin || {};
   if (!isOwner() && checkin.restrictionActive && Array.isArray(checkin.restrictedFeatures) && checkin.restrictedFeatures.includes(feature)) {
     return `${featureLabel(feature)} is temporarily restricted by the owner operational check-in`;
@@ -10875,6 +10991,9 @@ function featureLabel(feature) {
     store: "Store",
     chess: "Games",
     docs: "Legacy documents",
+    forums: "Forums",
+    notes: "Notes",
+    feedback: "Teacher feedback",
     domain: "Domain",
   };
   return labels[feature] || feature;
@@ -10889,6 +11008,9 @@ function viewFeature(viewName) {
     profile: "profiles",
     store: "store",
     files: "files",
+    forums: "forums",
+    notes: "notes",
+    feedback: "feedback",
     browser: "browser",
     docs: "docs",
     chess: "chess",
@@ -10947,6 +11069,7 @@ function browserNetworkInfo() {
 function syncHiddenNav() {
   document.querySelectorAll(".nav-button[data-view]").forEach((button) => {
     if (button.dataset.view === 'ptm') { setNavVisibility(button, button.dataset.ptmActive === 'true'); return; }
+    if (button === els.featureReleasesNavButton) return;
     if (button.dataset.view === "profile") {
       button.hidden = false;
       button.classList.remove("hidden");
@@ -10961,12 +11084,13 @@ function syncHiddenNav() {
     }
     const feature = viewFeature(button.dataset.view);
     const rule = feature ? hiddenRule(feature) : { hidden: false, allowedUsers: [] };
-    const blocked = feature && !isOwner() && rule.hidden && !rule.allowedUsers.includes((state.user && state.user.username || "").toLowerCase());
+    const blocked = releasePending(feature) || (feature && !isOwner() && rule.hidden && !rule.allowedUsers.includes((state.user && state.user.username || "").toLowerCase()));
     button.classList.toggle("hidden", Boolean(blocked));
   });
 }
 
 function syncPrivilegedNav() {
+  setNavVisibility(els.featureReleasesNavButton, isPermanentAdmin());
   setNavVisibility(els.domainNavButton, isOwner());
   setNavVisibility(els.moderatorNavButton, isModerator() && !hasBuiltInControlAccess());
   setNavVisibility(els.adminNavButton, hasAdminPanelAccess());

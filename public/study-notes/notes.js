@@ -3,7 +3,8 @@
   let active = null;
 
   function open(record = null, mode = "notes") {
-    if (!state.loggedIn) return;
+    const feature = mode === "game" ? "recall" : "notes";
+    if (!state.loggedIn || releasePending(feature)) return;
     active?.close();
     const dialog = document.createElement("dialog");
     dialog.className = "school-dialog study-notes-dialog";
@@ -219,7 +220,7 @@
       } catch (error) { if (valid(token)) stopWork(error.message || "Could not open this file."); }
     }
     const close = () => dialog.close();
-    active = { close };
+    active = { close, feature };
     get("[data-close]").onclick = close;
     stop.onclick = () => stopWork();
     picker.onchange = () => {
@@ -279,7 +280,13 @@
     return source;
   }
 
-  window.ConnectifiStudyNotes = { open, supports: name => core.SUPPORTED.test(name) };
+  window.ConnectifiStudyNotes = {
+    open,
+    supports: name => core.SUPPORTED.test(name),
+    closeIfUnavailable() {
+      if (active && releasePending(active.feature)) active.close();
+    },
+  };
   document.getElementById("openStudyNotesButton").onclick = () => open();
   document.getElementById("openRecallRunButton").onclick = () => open(null, "game");
 })();
