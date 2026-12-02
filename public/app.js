@@ -5584,6 +5584,7 @@ function renderShell() {
   els.messageCount.textContent = String(state.messages.length);
   els.fileCount.textContent = String(state.files.length);
   els.peerCount.textContent = String(state.peers.size + (state.loggedIn ? 1 : 0));
+  document.getElementById("passkeyPanel").classList.toggle("hidden", Boolean(state.user?.passwordOnly));
   document.querySelectorAll(".owner-only").forEach((element) => {
     element.classList.toggle("hidden", !isOwner());
   });
@@ -7907,7 +7908,7 @@ function renderUsers() {
 
   visibleUsers.forEach((user) => {
     const username = user.username.toLowerCase();
-    const isMainAdmin = ["admin", "admin2"].includes(username);
+    const isMainAdmin = user.owner || user.passwordOnly;
     const isCurrentUser = state.user && username === state.user.username.toLowerCase();
     const item = document.createElement("article");
     item.className = "account-card";
@@ -7990,7 +7991,8 @@ function renderUsers() {
     tempAdminDay.disabled = isMainAdmin || String(user.role || "").toLowerCase() === "admin";
     clearTempAdmin.disabled = isMainAdmin || !user.tempAdminUntil;
     makeAdmin.disabled = isMainAdmin || String(user.role || "").toLowerCase() === "admin";
-    remove.disabled = isMainAdmin || isCurrentUser;
+    remove.disabled = user.passwordOnly || isCurrentUser || (user.owner && !state.user.passwordOnly);
+    persistentButton.disabled = Boolean(user.passwordOnly);
     strike.disabled = isMainAdmin && !isOwner();
     removeLatestStrike.disabled = !Array.isArray(user.strikes) || !user.strikes.length;
     clearStrikes.disabled = !Array.isArray(user.strikes) || !user.strikes.length;
@@ -7999,6 +8001,17 @@ function renderUsers() {
       accountActionGroup("Temporary access", [tempAdminHour, tempAdminDay, clearTempAdmin], Boolean(user.tempAdminUntil)),
       accountActionGroup("Safety and strikes", [strike, removeLatestStrike, clearStrikes, banFive, banShort, banHour, banDay, unban, remove], false)
     );
+    if (state.user.passwordOnly && !user.passwordOnly) {
+      const access = document.createElement("select");
+      access.className = "compact-select";
+      access.setAttribute("aria-label", `Access level for ${user.username}`);
+      ["member", "moderator", "admin", "owner"].forEach(value => {
+        access.add(new Option(value === "owner" ? "Owner admin" : value[0].toUpperCase() + value.slice(1), value));
+      });
+      access.value = user.owner ? "owner" : user.role;
+      const saveAccess = accountButton("Save access level", () => changeAccountPrivilege(user.username, access.value, saveAccess));
+      actions.append(accountActionGroup("Privilege management", [access, saveAccess], false));
+    }
 
     item.append(head, meta, actions);
     els.accountList.append(item);
@@ -8065,7 +8078,7 @@ function renderModeratorPanel() {
   const moderator = isModerator() && !hasBuiltInControlAccess();
   const roomControlAllowed = canUseModeratorCapability("room-controls");
   const reportAllowed = canUseModeratorCapability("reports");
-  const strikeAllowed = canUseModeratorCapability("strikes") || canUseModeratorCapability("member-actions");
+  const strikeAllowed = isPermanentAdmin() || canUseModeratorCapability("strikes") || canUseModeratorCapability("member-actions");
   const formSlot = moderator ? els.moderatorFeatureLockSlot : els.adminFeatureLockSlot;
   const lockPanelSlot = moderator ? els.moderatorFeatureLockPanelSlot : els.adminFeatureLockPanelSlot;
   if (els.featureLockForm && formSlot && els.featureLockForm.parentElement !== formSlot) formSlot.append(els.featureLockForm);
@@ -8320,7 +8333,7 @@ function renderModeratorAuditLogs() {
 
 async function searchModeratorAccounts(event) {
   event.preventDefault();
-  if (!canUseModeratorCapability("strikes") && !canUseModeratorCapability("member-actions")) return notify("Owner admin has not granted account moderation access");
+  if (!isPermanentAdmin() && !canUseModeratorCapability("strikes") && !canUseModeratorCapability("member-actions")) return notify("Owner admin has not granted account moderation access");
   const query = els.moderatorAccountSearch.value.trim();
   if (query.length < 2) return notify("Enter at least two characters");
   try {
@@ -8339,7 +8352,7 @@ function renderModeratorStrikeAccounts() {
   if (!els.moderatorAccountList) return;
   const canStrike = canUseModeratorCapability("strikes");
   const canActOnMembers = canUseModeratorCapability("member-actions");
-  if (!canStrike && !canActOnMembers) {
+  if (!isPermanentAdmin() && !canStrike && !canActOnMembers) {
     els.moderatorAccountList.replaceChildren();
     return;
   }
@@ -8371,6 +8384,7 @@ function renderModeratorStrikeAccounts() {
         accountButton("Kick", () => moderateMemberAction(account.username, "kick"))
       );
     }
+    if (account.canDelete) actions.append(accountButton("Delete account", () => deleteUser(account.username)));
     card.append(actions);
     els.moderatorAccountList.append(card);
   });
@@ -10403,16 +10417,37 @@ async function banUser(username, minutes) {
   }
 }
 
-async function deleteUser(username) {
-  if (!isOwner()) return notify("Admin access required");
-  if (!window.confirm(`Delete account ${username}?`)) return;
+async function changeAccountPrivilege(username, access, button) {
+  if (!access || !window.confirm(`Set ${username}’s access level to ${access === "owner" ? "owner admin" : access}?`)) return;
+  button.disabled = true;
+  try {
+    const data = await api("/api/users/privilege", { method: "POST", json: { username, access } });
+    state.users = data.users;
+    renderUsers();
+    notify("Access level updated");
+  } catch (error) {
+    notify(error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function deleteUser(username, button) {
+  if (!isPermanentAdmin() || !window.confirm(`Permanently delete account ${username}?`)) return false;
+  if (button) button.disabled = true;
   try {
     const data = await api(`/api/users/${encodeURIComponent(username)}`, { method: "DELETE" });
     state.users = data.users || state.users;
+    state.moderatorAccounts = state.moderatorAccounts.filter(account => account.username !== username);
     renderUsers();
+    renderModeratorStrikeAccounts();
     notify("Account deleted");
+    return true;
   } catch (error) {
     notify(error.message);
+    return false;
+  } finally {
+    if (button) button.disabled = false;
   }
 }
 
@@ -11413,16 +11448,20 @@ async function api(path, options = {}) {
 }
 
 function isOwner() {
-  return state.user && (state.user.owner || ["admin", "admin2"].includes(String(state.user.username || "").toLowerCase()));
+  return state.user?.owner === true;
 }
 
 function hasAdminPanelAccess() {
-  return Boolean(state.user && ["admin", "admin2"].includes(String(state.user.username || "").toLowerCase()));
+  return isOwner();
+}
+
+function isPermanentAdmin() {
+  return state.user?.role === "admin" && !state.user.tempAdminUntil;
 }
 
 function hasBuiltInControlAccess() {
   const username = String(state.user && state.user.username || "").toLowerCase();
-  return ["admin", "admin2", "hmd", "dev"].includes(username);
+  return isOwner() || ["hmd", "dev"].includes(username);
 }
 
 function isDev() {

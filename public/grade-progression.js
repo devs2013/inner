@@ -52,6 +52,17 @@
         row.append(text('strong', signup.displayName || signup.username), text('span', '@' + signup.username),
           text('span', signup.grade ? 'Current class ' + signup.grade : 'Class unavailable'),
           text('span', signup.source === 'approved-request' ? 'Approved request' : 'Open signup'), date);
+        const actions = text('div', '');
+        actions.className = 'account-actions';
+        actions.append(accountButton('View account', () => openAccountDetailTab(signup.username)));
+        if (signup.canDelete) {
+          const remove = accountButton('Delete account', async () => {
+            const deleted = await deleteUser(signup.username, remove);
+            if (deleted && current()) await refreshSignups();
+          });
+          actions.append(remove);
+        }
+        row.append(actions);
         return row;
       });
       signups.replaceChildren(...rows);

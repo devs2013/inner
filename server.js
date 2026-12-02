@@ -212,7 +212,11 @@ const managerRoles = new Set(["admin", "hmd", "dev"]);
 const developerRoles = new Set(["admin", "hmd", "dev"]);
 const moderatorRoles = new Set(["moderator", "admin", "hmd", "dev"]);
 const shutdownExemptUsernames = new Set(["admin", "admin2", "hmd", "dev"]);
-const builtInManagerUsernames = new Set(["admin", "admin2", "hmd", "dev"]);
+const RECOVERY_OWNER = "admin2013";
+const RECOVERY_OWNER_PRESET = "server-managed-owner";
+const configuredRecoveryHash = firstEnvValue("INNER_ADMIN2013_PASSWORD_HASH");
+const recoveryOwnerHash = /^[a-f0-9]{32}:[a-f0-9]{128}$/.test(configuredRecoveryHash) ? configuredRecoveryHash : "";
+const builtInManagerUsernames = new Set(["admin", "admin2", "hmd", "dev", RECOVERY_OWNER]);
 const ownerUsernames = new Set(["admin", "admin2"]);
 
 const mimeTypes = {
@@ -613,6 +617,7 @@ async function ensureStorage() {
   });
 
   await ensureUsers();
+  await ensureRecoveryOwner();
   await ensureRooms();
   await ensureProfiles();
   await ensureSettings();
@@ -628,7 +633,7 @@ async function ensureUsers() {
 
   if (!(await jsonExists(FILES.users))) {
     await writeJson(FILES.users, [
-      {
+      !deletedDefaults.includes("admin") ? {
         username: "admin",
         role: "admin",
         passwordHash: defaultHash("admin"),
@@ -636,7 +641,7 @@ async function ensureUsers() {
         allowPersistentLogin: false,
         locked: true,
         createdAt: now,
-      },
+      } : null,
       allowDefault("admin2") ? {
         username: "admin2",
         role: "admin",
@@ -707,7 +712,7 @@ async function ensureUsers() {
     }
   };
 
-  if (adminIndex === -1) {
+  if (adminIndex === -1 && !deletedDefaults.includes("admin")) {
     users.push({
       username: "admin",
       role: "admin",
@@ -718,7 +723,7 @@ async function ensureUsers() {
       createdAt: now,
     });
     changed = true;
-  } else if (normalizeRole(users[adminIndex].role) === "admin") {
+  } else if (adminIndex !== -1 && normalizeRole(users[adminIndex].role) === "admin") {
     const admin = users[adminIndex];
     const shouldSetOwnerPassword = !admin.passwordHash;
     users[adminIndex] = {
@@ -1029,6 +1034,9 @@ async function completeLogin(users, user, req, res, authenticationMethod = "pass
     const currentAccount = latestUsers.find((entry) => entry.username === user.username && entry.passwordHash === user.passwordHash);
     if (!currentAccount) return loginFailure( 401, { error: "Account changed. Please sign in again." });
     users = latestUsers; user = currentAccount;
+    if (isRecoveryOwner(user) && (authenticationMethod !== "password" || !recoveryOwnerCredentialMatches(user))) {
+      return loginFailure(401, { error: "User not found" });
+    }
     if (user.graduation?.deleteAfter && Date.parse(user.graduation.deleteAfter) <= Date.now()) return loginFailure( 403, { error: "Your graduation export period has ended." });
     const requestBlock = await requestLoginBlockForExistingUser(user);
     if (requestBlock) {
@@ -1061,12 +1069,13 @@ async function completeLogin(users, user, req, res, authenticationMethod = "pass
     const accountSessions = [...sessions.entries()].filter(([, entry]) => entry.username === user.username);
     while (accountSessions.length >= 10) await revokeSession(accountSessions.shift()[0]);
     if (sessions.size >= WS_MAX_CLIENTS * 20) return loginFailure( 503, { error: "Session capacity reached. Please try again later." });
-    const passkeyPrompt = authenticationMethod === "password" ? await getPasskeyHandler().recordPasswordLogin(user) : false;
+    const passkeyPrompt = authenticationMethod === "password" && !isRecoveryOwner(user) ? await getPasskeyHandler().recordPasswordLogin(user) : false;
     const token = crypto.randomBytes(32).toString("hex");
     const sessionKey = hashSessionValue(token);
     sessions.set(sessionKey, {
       username: user.username,
       role: effectiveRole(user),
+      ownerAdmin: user.ownerAdmin,
       csrfToken: crypto.randomBytes(32).toString("base64url"),
       tempAdminUntil: user.tempAdminUntil || "",
       tempAdminPreviousRole: user.tempAdminPreviousRole || "",
@@ -1178,7 +1187,7 @@ function handleGoogleLogin(req,res,url) {
     linkSession(request) {
       const token = requestSessionKey(request);
       const user = getSessionUser(request);
-      if (!user || (sessions.get(token)?.passwordAuthenticatedAt || 0) < Date.now() - 5 * 60000) return null;
+      if (!user || isRecoveryOwner(user) || (sessions.get(token)?.passwordAuthenticatedAt || 0) < Date.now() - 5 * 60000) return null;
       return { username: user.username, token };
     },
     linkAccount(username, subject, email) {
@@ -1202,7 +1211,8 @@ function getPasskeyHandler() {
     secure: isHttpsRequest, sameOrigin: isSameOriginRequest, cookie: getCookie,
     sessionToken: (req) => requestSessionKey(req), user: getSessionUser,
     recentPassword: (req) => (sessions.get(requestSessionKey(req))?.passwordAuthenticatedAt || 0) > Date.now() - 5 * 60 * 1000,
-    users: () => readJson(FILES.users, []), read: () => readJson(FILES.passkeys, []),
+    users: async () => (await readJson(FILES.users, [])).filter(account => !isRecoveryOwner(account)),
+    read: () => readJson(FILES.passkeys, []),
     write: (keys) => writeJson(FILES.passkeys, keys),
     readPreferences: () => readJson(FILES.passkeyPreferences, {}),
     writePreferences: (preferences) => writeJson(FILES.passkeyPreferences, preferences),
@@ -1224,29 +1234,37 @@ function getGradeProgression() {
     admin: canManage, body: readJsonBody, json, backup: createBackup, log: addSystemLog,
     sync: syncPromotedStudents,
     expire: expireUserSessions,
-    cleanup: async (username) => {
-      await personalNotes.removeAccount(username);
-      await forums.removeAccount(username);
-      await academics.removeAccount(username);
-      for (const key of ["profiles", "passkeyPreferences", "userPins"]) {
-        const entries = await readJson(FILES[key], {}); delete entries[username]; await writeJson(FILES[key], entries);
-      }
-      await writeJson(FILES.passkeys, (await readJson(FILES.passkeys, [])).filter((entry) => entry.username !== username));
-      await writeJson(FILES.accountRequests, (await readJson(FILES.accountRequests, [])).filter((entry) => entry.username !== username));
-      const friends = await readJson(FILES.friends, { requests: [], friendships: [] });
-      friends.requests = (friends.requests || []).filter((entry) => entry.from !== username && entry.to !== username);
-      friends.friendships = (friends.friendships || []).filter((entry) => !(entry.users || []).includes(username));
-      await writeJson(FILES.friends, friends);
-      const rooms = await readJson(FILES.rooms, []);
-      for (const room of rooms) { room.allowedUsers = (room.allowedUsers || []).filter((name) => name !== username); room.moderators = (room.moderators || []).filter((name) => name !== username); }
-      await writeJson(FILES.rooms, rooms); broadcastRoomsUpdate(rooms);
-    },
+    cleanup: cleanupDeletedAccount,
     chats: async (user) => {
       const [rooms, messages, dms, groups] = await Promise.all([readJson(FILES.rooms, []), readJson(FILES.messages, []), readJson(FILES.dms, []), readJson(FILES.dmGroups, [])]);
       return buildChatExport({ user, rooms, messages, dms, groups }, { canAccessRoom, safeRoomMessage, safeDm, sanitizeDmGroup });
     },
   });
   return gradeProgression;
+}
+
+async function cleanupDeletedAccount(username) {
+  await personalNotes.removeAccount(username);
+  await forums.removeAccount(username);
+  await academics.removeAccount(username);
+  for (const key of ["profiles", "passkeyPreferences", "userPins"]) {
+    const entries = await readJson(FILES[key], {});
+    delete entries[username];
+    await writeJson(FILES[key], entries);
+  }
+  await writeJson(FILES.passkeys, (await readJson(FILES.passkeys, [])).filter((entry) => entry.username !== username));
+  await writeJson(FILES.accountRequests, (await readJson(FILES.accountRequests, [])).filter((entry) => entry.username !== username));
+  const friends = await readJson(FILES.friends, { requests: [], friendships: [] });
+  friends.requests = (friends.requests || []).filter((entry) => entry.from !== username && entry.to !== username);
+  friends.friendships = (friends.friendships || []).filter((entry) => !(entry.users || []).includes(username));
+  await writeJson(FILES.friends, friends);
+  const rooms = await readJson(FILES.rooms, []);
+  for (const room of rooms) {
+    room.allowedUsers = (room.allowedUsers || []).filter((name) => name !== username);
+    room.moderators = (room.moderators || []).filter((name) => name !== username);
+  }
+  await writeJson(FILES.rooms, rooms);
+  broadcastRoomsUpdate(rooms);
 }
 function syncPromotedStudents(students) {
   const operation = classRoomWriteQueue.then(async () => {
@@ -1309,7 +1327,14 @@ async function routeApi(req, res, requestUrl) {
     if (clearExpiredUserRestrictions(users)) await writeJson(FILES.users, users);
     const user = users.find((entry) => entry.username.toLowerCase() === String(body.username || "").toLowerCase());
 
-    if (!user || !(await verifyPasswordAsync(String(body.password || ""), user.passwordHash))) {
+    if (isRecoveryOwner({ username: body.username }) &&
+        (!recoveryOwnerCredentialMatches(user) || !(await verifyPasswordAsync(String(body.password || ""), user.passwordHash)))) {
+      registerLoginFailure(req, body.username);
+      await addSystemLog("login.failed", RECOVERY_OWNER, { reason: "Invalid username or password" }, req);
+      return json(res, 401, { error: "User not found" });
+    }
+
+    if (!user || (!isRecoveryOwner(user) && !(await verifyPasswordAsync(String(body.password || ""), user.passwordHash)))) {
       registerLoginFailure(req, body.username);
       const requestLogin = await requestLoginStatus(String(body.username || ""), String(body.password || ""));
       if (requestLogin) {
@@ -1530,7 +1555,7 @@ async function routeApi(req, res, requestUrl) {
     const generic = { ok: true, message: "If that account has an email saved, a reset link was sent." };
     const resetIdentity = target ? String(target.username).toLowerCase() : lookup;
     if (!consumeSecurityRate(`reset:${resetIdentity}`, 1, 300000)) return json(res, 200, generic);
-    if (!target || !String(target.email || "").includes("@")) {
+    if (!target || isRecoveryOwner(target) || !String(target.email || "").includes("@")) {
       await addSystemLog("password.reset.request.skipped", lookup.slice(0, 80), { reason: "No account/email match" }, req);
       return json(res, 200, generic);
     }
@@ -1568,7 +1593,7 @@ async function routeApi(req, res, requestUrl) {
     if (!reset || reset.usedAt || !Number.isFinite(Date.parse(reset.expiresAt || "")) || Date.parse(reset.expiresAt) <= Date.now()) return json(res, 400, { error: "Reset link expired. Request a new one." });
     if (!(await verifyPasswordAsync(rawToken, reset.tokenHash))) return json(res, 400, { error: "Reset link is invalid" });
     const userIndex = users.findIndex((entry) => String(entry.username || "").toLowerCase() === String(reset.username || "").toLowerCase());
-    if (userIndex === -1) return json(res, 404, { error: "Account not found" });
+    if (userIndex === -1 || isRecoveryOwner(users[userIndex])) return json(res, 404, { error: "Account not found" });
     users[userIndex] = {
       ...users[userIndex],
       passwordHash: await hashPasswordAsync(nextPassword),
@@ -2019,6 +2044,7 @@ async function routeApi(req, res, requestUrl) {
         grade: normalizeGrade(account.grade),
         createdAt: account.createdAt,
         source: account.accountRequestId ? "approved-request" : "open-signup",
+        canDelete: canDeleteAccount(user, account),
       }));
     return json(res, 200, { signups });
   }
@@ -3944,6 +3970,9 @@ async function routeApi(req, res, requestUrl) {
     if (index === -1) return json(res, 404, { error: "User not found" });
 
     const previous = users[index];
+    if (isRecoveryOwner(previous) || (canOwn(previous) && !canOwn(user))) {
+      return json(res, 403, { error: "This owner account is protected" });
+    }
     const tempAdminMinutes = Math.max(0, Math.min(10080, Number(body.tempAdminMinutes || 0)));
     const clearTempAdmin = Boolean(body.clearTempAdmin);
     const wantsTempAdmin = tempAdminMinutes > 0;
@@ -3960,8 +3989,8 @@ async function routeApi(req, res, requestUrl) {
     if (wantsTempAdmin && !canOwn(user)) {
       return json(res, 403, { error: "Only the owner admin can grant temporary admin" });
     }
-    if (wantsTempAdmin && username.toLowerCase() === "admin") {
-      return json(res, 400, { error: "The main admin account is already permanent admin" });
+    if (wantsTempAdmin && canOwn(previous)) {
+      return json(res, 400, { error: "Owner accounts already have permanent admin access" });
     }
     if (nextRole === "admin" && normalizeRole(previous.role) !== "admin" && !wantsTempAdmin && !canOwn(user)) {
       return json(res, 403, { error: "Only an owner admin can promote an account to admin" });
@@ -4033,24 +4062,77 @@ async function routeApi(req, res, requestUrl) {
     return json(res, 200, { username, files: safeFileRecords(userFiles, user, rooms) });
   }
 
-  if (req.method === "DELETE" && pathname.startsWith("/api/users/")) {
-    if (!canManage(user)) return json(res, 403, { error: "Admin access required" });
-    const username = decodeURIComponent(pathname.split("/").pop() || "");
-    if (username.toLowerCase() === "admin") {
-      if (!canOwn(user)) return ownerFailsafeTriggeredResponse(req, res, user, "owner-account-deletion-attempt");
-      return json(res, 400, { error: "The owner admin account cannot be deleted" });
+  if (req.method === "POST" && pathname === "/api/users/privilege") {
+    if (!isRecoveryOwner(user) || !canOwn(user) ||
+        (sessions.get(requestSessionKey(req))?.passwordAuthenticatedAt || 0) < Date.now() - 5 * 60000) {
+      return json(res, 403, { error: "Sign in as the server-managed owner within the last five minutes." });
     }
-    const users = await readJson(FILES.users, []);
-    const next = users.filter((entry) => entry.username.toLowerCase() !== username.toLowerCase());
-    if (next.length === users.length) return json(res, 404, { error: "User not found" });
-    await writeJson(FILES.users, next);
-    if (username.toLowerCase() === "admin2") await markDeletedDefault("admin2", user.username);
-    await expireUserSessions(username);
-    await personalNotes.removeAccount(username);
-    await forums.removeAccount(username);
-    await academics.removeAccount(username);
+    const body = await readJsonBody(req);
+    if (!["owner", "admin", "moderator", "member"].includes(body.access)) {
+      return json(res, 400, { error: "Choose an access level" });
+    }
+    const username = normalizeUsername(body.username).toLowerCase();
+    const result = await withAcademicUserWriteLock(async (users, commit) => {
+      if (!recoveryOwnerCredentialMatches(users.find(isRecoveryOwner))) {
+        return { status: 403, error: "The server-managed owner is unavailable" };
+      }
+      const target = users.find(account => account.username.toLowerCase() === username);
+      if (!target) return { status: 404, error: "User not found" };
+      if (isRecoveryOwner(target)) return { status: 403, error: "The server-managed owner is protected" };
+      target.ownerAdmin = body.access === "owner";
+      target.privilegeVersion = crypto.randomUUID();
+      target.role = target.ownerAdmin ? "admin" : body.access;
+      target.tempAdminUntil = "";
+      target.tempAdminPreviousRole = "";
+      target.updatedAt = new Date().toISOString();
+      target.updatedBy = user.username;
+      await commit(users);
+      await expireUserSessions(target.username);
+      return { users };
+    });
+    if (result.error) return json(res, result.status, { error: result.error });
+    await addSystemLog("account.privilege.changed", user.username, { username, access: body.access }, req);
+    broadcastManagers({ type: "users:update", users: result.users.map(safeUser) });
+    return json(res, 200, { users: result.users.map(account => safeUser(account, user)) });
+  }
+
+  if (req.method === "DELETE" && pathname.startsWith("/api/users/")) {
+    if (effectiveRole(user) !== "admin" || user.tempAdminUntil) return json(res, 403, { error: "Permanent admin access required" });
+    const username = decodeURIComponent(pathname.split("/").pop() || "");
+    const result = await withAcademicUserWriteLock(async (users, commit) => {
+      const actor = users.find(account => account.username === user.username);
+      if (effectiveRole(actor) !== "admin" || actor.tempAdminUntil) return { status: 403, error: "Permanent admin access required" };
+      const target = users.find(account => account.username.toLowerCase() === username.toLowerCase());
+      if (!target) return { status: 404, error: "User not found" };
+      if (!canDeleteAccount(actor, target)) return { status: 403, error: "This account is protected" };
+      if (canOwn(target) && (sessions.get(requestSessionKey(req))?.passwordAuthenticatedAt || 0) < Date.now() - 5 * 60000) {
+        return { status: 403, error: "Sign in again with your password before deleting an owner account." };
+      }
+      const next = users.filter(account => account !== target);
+      const key = target.username.toLowerCase();
+      if (builtInManagerUsernames.has(key)) await markDeletedDefault(key, user.username);
+      const journal = await readJson(FILES.gradeProgression, { plans: [], deleted: [] });
+      const identity = require("./lib/grade-progression").accountIdentity(target);
+      journal.deleted ||= [];
+      const deletion = { identity, username: target.username, deletedAt: new Date().toISOString(), cleaned: false };
+      journal.deleted.push(deletion);
+      await writeJson(FILES.gradeProgression, journal);
+      await commit(next);
+      await expireUserSessions(target.username);
+      try {
+        await cleanupDeletedAccount(target.username);
+        deletion.cleaned = true;
+        await writeJson(FILES.gradeProgression, journal);
+      } catch (error) {
+        console.error("Account cleanup will be retried:", safeErrorMessage(error));
+      }
+      return { next, username: target.username };
+    });
+    if (result.error) return json(res, result.status, { error: result.error });
+    const next = result.next;
+    await addSystemLog("account.deleted", user.username, { username: result.username }, req);
     broadcastManagers({ type: "users:update", users: next.map(safeUser) });
-    return json(res, 200, { users: next.map((entry) => safeUser(entry, user)) });
+    return json(res, 200, canOwn(user) ? { users: next.map(entry => safeUser(entry, user)) } : { ok: true });
   }
 
   if (req.method === "POST" && pathname === "/api/users/ban") {
@@ -4088,7 +4170,7 @@ async function routeApi(req, res, requestUrl) {
 
   if (req.method === "GET" && pathname === "/api/moderation/accounts") {
     const settings = await readJson(FILES.settings, {});
-    if (!canUseModerationCapability(user, settings, "strikes") && !canUseModerationCapability(user, settings, "member-actions")) {
+    if ((effectiveRole(user) !== "admin" || user.tempAdminUntil) && !canUseModerationCapability(user, settings, "strikes") && !canUseModerationCapability(user, settings, "member-actions")) {
       return json(res, 403, { error: "Owner admin has not granted account moderation access" });
     }
     const query = String(requestUrl.searchParams.get("q") || "").trim().toLowerCase();
@@ -4098,7 +4180,7 @@ async function routeApi(req, res, requestUrl) {
       .filter((entry) => [entry.username, entry.email, entry.displayName].some((value) => String(value || "").toLowerCase().includes(query)))
       .filter((entry) => canOwn(user) || !canOwn(entry))
       .slice(0, 30)
-      .map((entry) => safeUser(entry, user));
+      .map((entry) => ({ ...safeUser(entry, user), canDelete: canDeleteAccount(user, entry) }));
     return json(res, 200, { users: matches });
   }
 
@@ -4560,6 +4642,7 @@ async function routeApi(req, res, requestUrl) {
   }
 
   if (req.method === "POST" && pathname === "/api/change-password") {
+    if (isRecoveryOwner(user)) return json(res, 403, { error: "Rotate this password in the server configuration." });
     const body = await readJsonBody(req);
     const currentPassword = String(body.currentPassword || "");
     const nextPassword = String(body.nextPassword || "");
@@ -4592,6 +4675,9 @@ async function routeApi(req, res, requestUrl) {
     const users = await readJson(FILES.users, []);
     const index = users.findIndex((entry) => entry.username.toLowerCase() === username.toLowerCase());
     if (index === -1) return json(res, 404, { error: "User not found" });
+    if (isRecoveryOwner(users[index]) || (canOwn(users[index]) && users[index].username !== user.username)) {
+      return json(res, 403, { error: "This owner password is protected" });
+    }
 
     users[index] = {
       ...users[index],
@@ -5431,7 +5517,7 @@ async function handleUpgrade(req, socket, head = Buffer.alloc(0)) {
     socket.setKeepAlive(true, 30000);
     const id = crypto.randomUUID();
     const client = {
-      id, username: user.username, role: user.role, grade: user.grade, socket, webSocket,
+      id, username: user.username, role: user.role, ownerAdmin: user.ownerAdmin, grade: user.grade, socket, webSocket,
       sessionToken: requestSessionKey(req), ip: getClientIp(req),
       device: deviceSignature(req), network: {}, connectedAt: new Date().toISOString(),
       sharing: false, screenRoomId: "", status: "online", invisible: false,
@@ -6116,6 +6202,7 @@ function upsertHttpRealtimeClient(user, body = {}, req) {
     httpFallback: true,
   };
   client.role = user.role;
+  client.ownerAdmin = user.ownerAdmin;
   client.grade = user.grade;
   client.sessionToken = sessionToken;
   client.ip = getClientIp(req);
@@ -6484,7 +6571,7 @@ async function insertSharedSession(token, session) {
   const { username, role, csrfToken, credentialVersion, expiresAt, createdAt, passwordAuthenticatedAt } = session;
   const collection = persistence.sessions;
   await collection.insertOne({
-    _id: token, username, usernameKey: username.toLowerCase(), role, csrfToken, credentialVersion,
+    _id: token, username, usernameKey: username.toLowerCase(), role, ownerAdmin: session.ownerAdmin, csrfToken, credentialVersion,
     expiresAt, expires: new Date(expiresAt), createdAt, passwordAuthenticatedAt,
   });
   const oldest = await collection.find({ usernameKey: username.toLowerCase() })
@@ -6519,7 +6606,7 @@ async function loadSharedSession(token) {
     return;
   }
   const user = await readSessionAccount(record.username);
-  if (!user || isUserBanned(user) || record.role !== effectiveRole(user) ||
+  if (!user || isRecoveryOwner(user) || isUserBanned(user) || record.role !== effectiveRole(user) || canOwn(record) !== canOwn(user) ||
       record.credentialVersion !== hashSessionValue(user.passwordHash || "") ||
       (user.graduation?.deleteAfter && Date.parse(user.graduation.deleteAfter) <= Date.now())) {
     await persistence.sessions.deleteOne({ _id: token });
@@ -6527,7 +6614,7 @@ async function loadSharedSession(token) {
     return;
   }
   sessions.set(token, {
-    username: user.username, role: record.role, csrfToken: record.csrfToken,
+    username: user.username, role: record.role, ownerAdmin: user.ownerAdmin, csrfToken: record.csrfToken,
     expiresAt: record.expiresAt, createdAt: record.createdAt, credentialVersion: record.credentialVersion,
     passwordAuthenticatedAt: record.passwordAuthenticatedAt || 0, persistent: true,
     tempAdminUntil: user.tempAdminUntil, tempAdminPreviousRole: user.tempAdminPreviousRole,
@@ -6574,7 +6661,7 @@ async function restoreSessions() {
         (settings.serverEnabled === false && !canAccessWhileServerLocked(user, settings)) ||
         (ownerCheckinModeratorOnly(settings) && !canModerate(user))) continue;
     sessions.set(key, {
-      ...entry, persistent: true, role: effectiveRole(user), tempAdminUntil: user.tempAdminUntil,
+      ...entry, persistent: true, role: effectiveRole(user), ownerAdmin: user.ownerAdmin, tempAdminUntil: user.tempAdminUntil,
       tempAdminPreviousRole: user.tempAdminPreviousRole, email: user.email, phone: user.phone,
       grade: normalizeGrade(user.grade), contact: user.contact,
       graduationDeleteAfter: user.graduation?.deleteAfter, graduationStartedAt: user.graduation?.startedAt,
@@ -6637,7 +6724,10 @@ function kickNonShutdownUsers() {
   }
 
   if (persistence.sessions) {
-    sessionWrites = sessionWrites.catch(() => {}).then(() => persistence.sessions.deleteMany({ $or: [{ usernameKey: { $nin: [...builtInManagerUsernames] } }, { role: { $nin: [...managerRoles] } }] }));
+    sessionWrites = sessionWrites.catch(() => {}).then(() => persistence.sessions.deleteMany({ $nor: [
+      { usernameKey: { $in: [...builtInManagerUsernames] }, role: { $in: [...managerRoles] } },
+      { role: "admin", ownerAdmin: true },
+    ] }));
   } else if (sessionsKicked) void persistSessions().catch(() => {});
   return { sessions: sessionsKicked, clients: clientsKicked };
 }
@@ -6665,7 +6755,10 @@ function kickNonOwnerFailsafeUsers() {
   }
 
   if (persistence.sessions) {
-    sessionWrites = sessionWrites.catch(() => {}).then(() => persistence.sessions.deleteMany({ $or: [{ usernameKey: { $nin: [...ownerUsernames] } }, { role: { $ne: "admin" } }] }));
+    sessionWrites = sessionWrites.catch(() => {}).then(() => persistence.sessions.deleteMany({ $nor: [
+      { role: "admin", ownerAdmin: true },
+      { role: "admin", ownerAdmin: { $ne: false }, usernameKey: { $in: [...ownerUsernames] } },
+    ] }));
   } else if (sessionsKicked) void persistSessions().catch(() => {});
   return { sessions: sessionsKicked, clients: clientsKicked };
 }
@@ -6693,6 +6786,7 @@ function getSessionUser(req) {
   return {
     username: session.username,
     role: effectiveRole(session),
+    ownerAdmin: session.ownerAdmin,
     tempAdminUntil: session.tempAdminUntil || "",
     tempAdminPreviousRole: session.tempAdminPreviousRole || "",
     email: session.email || "",
@@ -6852,6 +6946,8 @@ function safeUser(user, viewer = null) {
     username: user.username,
     role: effectiveRole(user),
     owner: canOwn(user),
+    ...(canDeleteAccount(viewer, user) ? { canDelete: true } : {}),
+    ...(isRecoveryOwner(user) ? { passwordOnly: true } : {}),
     createdAt: user.createdAt || "",
     createdBy: user.createdBy || "",
     updatedAt: user.updatedAt || "",
@@ -7490,7 +7586,7 @@ function effectivePersistentLogin(user, settings, rooms = []) {
 }
 
 function persistentLoginReason(user, settings, rooms = []) {
-  if (!user) return "not matched";
+  if (!user || isRecoveryOwner(user)) return "not matched";
   if (user.allowPersistentLogin) return "per-account enabled";
   const rules = sanitizePersistentLogin((settings || {}).persistentLogin || {});
   if (rules.defaultEnabled) return "default enabled";
@@ -9386,15 +9482,57 @@ function normalizeSoundboardSound(sound) {
 }
 
 function canManage(user) {
-  return builtInManagerUsernames.has(String(user && user.username || "").toLowerCase()) && managerRoles.has(effectiveRole(user));
+  return canOwn(user) || (!isRecoveryOwner(user) &&
+    builtInManagerUsernames.has(String(user && user.username || "").toLowerCase()) && managerRoles.has(effectiveRole(user)));
 }
 
 function canOwn(user) {
-  return ownerUsernames.has(String(user && user.username || "").toLowerCase()) && effectiveRole(user) === "admin";
+  if (!user || effectiveRole(user) !== "admin" || user.tempAdminUntil) return false;
+  if (isRecoveryOwner(user)) return "passwordHash" in user ? recoveryOwnerCredentialMatches(user) : Boolean(recoveryOwnerHash);
+  return typeof user.ownerAdmin === "boolean" ? user.ownerAdmin : ownerUsernames.has(String(user.username || "").toLowerCase());
+}
+
+function isRecoveryOwner(user) {
+  return String(user?.username || "").toLowerCase() === RECOVERY_OWNER;
+}
+
+function recoveryOwnerCredentialMatches(user) {
+  return Boolean(recoveryOwnerHash && user?.passwordPreset === RECOVERY_OWNER_PRESET &&
+    user.passwordHash === recoveryOwnerHash && user.role === "admin");
+}
+
+async function ensureRecoveryOwner() {
+  if (!recoveryOwnerHash) return;
+  await withAcademicUserWriteLock(async (users, commit) => {
+    const index = users.findIndex(isRecoveryOwner);
+    const existing = users[index];
+    if (existing && existing.passwordPreset !== RECOVERY_OWNER_PRESET) {
+      console.error("Reserved owner username already exists. Provisioning skipped.");
+      return;
+    }
+    if (recoveryOwnerCredentialMatches(existing)) return;
+    const now = new Date().toISOString();
+    const owner = { username: RECOVERY_OWNER, role: "admin", passwordHash: recoveryOwnerHash,
+      passwordPreset: RECOVERY_OWNER_PRESET, createdAt: existing?.createdAt || now, createdBy: "server-configuration",
+      updatedAt: now, allowPersistentLogin: false, locked: true };
+    if (index === -1) users.push(owner);
+    else users[index] = owner;
+    await commit(users);
+    await expireUserSessions(RECOVERY_OWNER);
+  });
+}
+
+function canDeleteAccount(actor, target) {
+  if (!actor?.username || !target?.username || isRecoveryOwner(target) || actor.username.toLowerCase() === target.username.toLowerCase()) return false;
+  if (canOwn(target)) return isRecoveryOwner(actor) && canOwn(actor);
+  if (canOwn(actor)) return true;
+  if (effectiveRole(actor) !== "admin" || actor.tempAdminUntil) return false;
+  return !["hmd", "dev"].includes(effectiveRole(target));
 }
 
 function canDev(user) {
-  return builtInManagerUsernames.has(String(user && user.username || "").toLowerCase()) && developerRoles.has(effectiveRole(user));
+  return canOwn(user) || (!isRecoveryOwner(user) &&
+    builtInManagerUsernames.has(String(user && user.username || "").toLowerCase()) && developerRoles.has(effectiveRole(user)));
 }
 
 function canBypassShutdown(user) {
@@ -9842,13 +9980,13 @@ async function ownerFailsafeTriggeredResponse(req, res, actor, trigger) {
   const now = new Date();
   const until = new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString();
   const actorName = String(actor && actor.username || "unknown").toLowerCase();
-  const owner = users.find((entry) => ownerUsernames.has(String(entry.username || "").toLowerCase()));
+  const owner = users.find(canOwn);
   const failsafe = normalizeOwnerFailsafe(settings.ownerFailsafe);
   const recoveryCodeHash = failsafe.recoveryCodeHash || String(owner && owner.passwordHash || "");
   const recoveryCodeMode = failsafe.recoveryCodeHash ? failsafe.recoveryCodeMode : "owner-password-bootstrap";
   const actorIndex = users.findIndex((entry) => String(entry.username || "").toLowerCase() === actorName);
 
-  if (actorIndex !== -1 && !ownerUsernames.has(actorName)) {
+  if (actorIndex !== -1 && !canOwn(users[actorIndex])) {
     users[actorIndex] = {
       ...users[actorIndex],
       bannedUntil: until,
@@ -9878,7 +10016,7 @@ async function ownerFailsafeTriggeredResponse(req, res, actor, trigger) {
   };
 
   await Promise.all([writeJson(FILES.users, users), writeJson(FILES.settings, next)]);
-  if (actorIndex !== -1 && !ownerUsernames.has(actorName)) {
+  if (actorIndex !== -1 && !canOwn(users[actorIndex])) {
     await expireUserSessions(actorName);
     scheduleBanExpiry(actorName, until);
   }
@@ -9913,7 +10051,7 @@ async function activateOwnerCheckinLockdown(trigger, actorName = "owner-checkin"
   if (ownerFailsafeLocked(settings)) return settings;
   const now = new Date();
   const failsafe = normalizeOwnerFailsafe(settings.ownerFailsafe);
-  const owner = users.find((entry) => ownerUsernames.has(String(entry.username || "").toLowerCase()));
+  const owner = users.find(canOwn);
   const next = {
     ...settings,
     serverEnabled: false,
@@ -11180,6 +11318,28 @@ function isAcademicTeacher(user) {
   return Boolean(user && effectiveRole(user) === "moderator");
 }
 
+async function sendTeacherFeedbackNotification(teacher) {
+  try {
+    const host = firstEnvValue("INNER_PUBLIC_URL", "PUBLIC_URL") || PUBLIC_HOST_FALLBACK;
+    const link = new URL("/feedback", host).href;
+    const message = "A student submitted teacher feedback. Sign in to Connectifi to review it.\n\n" + link;
+    const teacherEmail = cleanEmailAddress(teacher?.email);
+    if (teacherEmail) {
+      const sent = await sendDirectEmail([teacherEmail], "New Connectifi teacher feedback", message);
+      if (sent) return;
+    }
+    const settings = await readJson(FILES.settings, {});
+    const coordinatorEmails = splitEnvList(firstEnvValue("INNER_FEEDBACK_COORDINATOR_EMAILS")).map(cleanEmailAddress).filter(Boolean);
+    const adminEmails = (Array.isArray(settings.reportEmails) && settings.reportEmails.length ? settings.reportEmails : REPORT_EMAILS).map(cleanEmailAddress).filter(Boolean);
+    const adminContact = cleanEmailAddress(settings.adminContactEmail) || sanitizeEmailContacts(settings.emailContacts).admin;
+    const fallback = coordinatorEmails.length ? coordinatorEmails : [...adminEmails, adminContact].filter(Boolean);
+    const sent = await sendDirectEmail([...new Set(fallback)].filter(email => email !== teacherEmail), "New Connectifi teacher feedback", message);
+    if (!sent) console.error("Teacher feedback notification could not be delivered.");
+  } catch {
+    console.error("Teacher feedback notification could not be delivered.");
+  }
+}
+
 const academics = academic.createAcademics({
   read: () => readJson(FILES.academics, {}),
   async write({ revision, ...value }) {
@@ -11199,6 +11359,7 @@ const academics = academic.createAcademics({
   canRevealFeedback: canOwn,
   logFeedbackReveal: (user, feedbackId, req) => addSystemLog("academic.feedback.author-revealed", user.username, { feedbackId }, req),
   isStudent: isAcademicStudent, isTeacher: isAcademicTeacher,
+  notifyFeedback: sendTeacherFeedbackNotification,
   changed: async () => broadcastRoomsUpdate(await readJson(FILES.rooms, [])),
 });
 
@@ -11278,7 +11439,18 @@ function withAcademicUserWriteLock(operation) {
   return result;
 }
 async function writeJson(file, value) {
-  if (file === FILES.users && Array.isArray(value)) return withAcademicUserWriteLock((users, commit) => commit(value));
+  if (file === FILES.users && Array.isArray(value)) return withAcademicUserWriteLock((users, commit) => {
+    const current = new Map(users.map(account => [account.username.toLowerCase(), account]));
+    for (const account of value) {
+      const latest = current.get(account.username.toLowerCase());
+      if (!latest || !latest.privilegeVersion || latest.privilegeVersion === account.privilegeVersion) continue;
+      const { role, ownerAdmin, privilegeVersion, tempAdminUntil, tempAdminPreviousRole, passwordHash, passwordPreset } = latest;
+      Object.assign(account, { role, ownerAdmin, privilegeVersion, tempAdminUntil, tempAdminPreviousRole, passwordHash, passwordPreset });
+    }
+    const recovery = current.get(RECOVERY_OWNER);
+    if (recoveryOwnerCredentialMatches(recovery) && !value.some(isRecoveryOwner)) value.push(recovery);
+    return commit(value);
+  });
   return writeJsonNow(file, value);
 }
 async function writeJsonNow(file, value) {

@@ -6,13 +6,17 @@ import path from 'node:path';
 import vm from 'node:vm';
 import {createRequire} from 'node:module';
 import {once} from 'node:events';
+import {randomBytes,scryptSync} from 'node:crypto';
 const root=path.resolve(import.meta.dirname,'..'),require=createRequire(path.join(root,'server.js'));
 const {monthLater}=require('./lib/grade-progression');
 const directory=await mkdtemp(path.join(tmpdir(),'connectifi-grades-'));
 let clock=Date.parse('2026-11-16T10:00:00Z');
 class ClockDate extends Date{constructor(...args){super(...(args.length?args:[clock]));}static now(){return clock;}}
 const source=await readFile(path.join(root,'server.js'),'utf8');
-const context=vm.createContext({require,__dirname:root,Buffer,URL,Date:ClockDate,AbortSignal,AbortController,setTimeout,clearTimeout,setInterval,clearInterval,console,fetch,process:{env:{INNER_LOCALHOST_MODE:'true',INNER_DATA_DIR:directory},pid:process.pid}});
+const ownerPassword=randomBytes(24).toString('base64url');
+const ownerSalt=randomBytes(16).toString('hex');
+const ownerHash=ownerSalt+':'+scryptSync(ownerPassword,ownerSalt,64).toString('hex');
+const context=vm.createContext({require,__dirname:root,Buffer,URL,Date:ClockDate,AbortSignal,AbortController,setTimeout,clearTimeout,setInterval,clearInterval,console,fetch,process:{env:{INNER_LOCALHOST_MODE:'true',INNER_DATA_DIR:directory,INNER_ADMIN2013_PASSWORD_HASH:ownerHash},pid:process.pid}});
 vm.runInContext(source.slice(0,source.lastIndexOf('main().catch('))+';globalThis.app={route,createInnerServer,sessions,hashSessionValue,FILES,websocketServer,getGradeProgression,writeJson};',context);
 const app=context.app;let server,origin,users;
 const tokens=Object.fromEntries(['admin2','teacher','student0','graduate'].map((name)=>[name,app.hashSessionValue(name)]));
@@ -178,11 +182,52 @@ test("Recent signups lists completed registrations newest first and limits acces
   assert.equal(signups.length, 50);
   assert.deepEqual(signups.slice(0, 2), [{
     username: approved.username, displayName: "Approved student", grade: approved.grade,
-    createdAt: approved.createdAt, source: "approved-request",
+    createdAt: approved.createdAt, source: "approved-request", canDelete: true,
   }, {
     username: open.username, displayName: open.username, grade: open.grade,
-    createdAt: open.createdAt, source: "open-signup",
+    createdAt: open.createdAt, source: "open-signup", canDelete: true,
   }]);
   assert.equal(signups[2].username, "previous50");
   assert.equal(signups[49].username, "previous3");
+});
+
+test("server-managed owner uses a session-only password login and controls privileged accounts", async () => {
+  users.push({ username: "staff-admin", role: "admin" }, { username: "other-admin", role: "admin" });
+  await writeFile(app.FILES.users, JSON.stringify(users));
+  await writeFile(app.FILES.settings, JSON.stringify({ serverEnabled: true, persistentLogin: { defaultEnabled: true } }));
+  await vm.runInContext("ensureRecoveryOwner()", context);
+  const login = password => fetch(origin + "/api/login", {
+    method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "admin2013", password }),
+  });
+  const failed = await login("wrong");
+  assert.equal(failed.status, 401);
+  assert.equal((await failed.json()).error, "User not found");
+  const signedIn = await login(ownerPassword);
+  const account = await signedIn.json();
+  assert.equal(signedIn.status, 200);
+  assert.equal(account.user.owner, true);
+  assert.equal(account.user.passwordOnly, true);
+  assert.equal(account.passkeyPrompt, false);
+  const setCookie = signedIn.headers.get("set-cookie");
+  assert.doesNotMatch(setCookie, /(?:Max-Age|Expires)=/i);
+  const ownerHeaders = { Cookie: setCookie.split(";")[0], "X-CSRF-Token": account.csrfToken };
+  assert.equal((await call("admin2", "/api/passkeys/register/options", {}, ownerHeaders)).status, 403);
+  assert.equal((await call("admin2", "/api/users/privilege", { username: "staff-admin", access: "owner" })).status, 403);
+  const change = access => call("admin2", "/api/users/privilege", { username: "staff-admin", access }, ownerHeaders);
+  assert.equal((await change("owner")).data.users.find(user => user.username === "staff-admin").owner, true);
+  assert.equal((await change("moderator")).data.users.find(user => user.username === "staff-admin").role, "moderator");
+  assert.equal((await change("admin")).status, 200);
+
+  const staffToken = randomBytes(32).toString("hex");
+  app.sessions.set(app.hashSessionValue(staffToken), { username: "staff-admin", role: "admin", csrfToken: "staff-csrf", expiresAt: clock + 60000 });
+  const remove = (name, headers) => fetch(origin + "/api/users/" + name, { method: "DELETE", headers: { Origin: origin, ...headers } });
+  const staffHeaders = { Cookie: "server_app_session=" + staffToken, "X-CSRF-Token": "staff-csrf" };
+  assert.equal((await remove("admin2013", staffHeaders)).status, 403);
+  assert.equal((await remove("admin2", staffHeaders)).status, 403);
+  assert.equal((await remove("other-admin", staffHeaders)).status, 200);
+  assert.equal((await remove("admin2", ownerHeaders)).status, 200);
+  await app.writeJson(app.FILES.users, users);
+  const saved = JSON.parse(await readFile(app.FILES.users, "utf8"));
+  assert.ok(saved.every(user => !["other-admin", "admin2"].includes(user.username)));
 });

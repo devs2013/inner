@@ -17,7 +17,14 @@ const { buildFormQuestions, formQuestionVisible } = require("./lib/forms");
 const createUploadAlerts = require("./lib/upload-alerts");
 const directory = await mkdtemp(path.join(tmpdir(), "connectifi-school-"));
 const source = await readFile(path.join(root, "server.js"), "utf8");
-const context = vm.createContext({ require, __dirname: root, Buffer, URL, AbortSignal, AbortController, setTimeout, clearTimeout, setInterval, clearInterval, console, fetch, process: { env: { INNER_LOCALHOST_MODE: "true", INNER_DATA_DIR: directory }, pid: process.pid } });
+const feedbackEmails = [];
+const fixtureFetch = (url, options) => {
+  if (url !== "https://api.resend.com/emails") return fetch(url, options);
+  const email = JSON.parse(options.body);
+  if (email.subject === "New Connectifi teacher feedback") feedbackEmails.push(email);
+  return Promise.resolve(new Response('{"id":"local-fixture"}', { status: 200 }));
+};
+const context = vm.createContext({ require, __dirname: root, Buffer, URL, AbortSignal, AbortController, setTimeout, clearTimeout, setInterval, clearInterval, console, fetch: fixtureFetch, process: { env: { INNER_LOCALHOST_MODE: "true", INNER_DATA_DIR: directory, INNER_RESEND_API_KEY: "fixture-only", INNER_FEEDBACK_COORDINATOR_EMAILS: "coordinator@example.test" }, pid: process.pid } });
 vm.runInContext(source.slice(0, source.lastIndexOf("main().catch(")) + ";globalThis.app={route,createInnerServer,sessions,hashSessionValue,FILES,websocketServer};", context);
 const { app } = context;
 let server, origin;
@@ -433,7 +440,7 @@ test("teacher feedback defaults to anonymous and named feedback reaches only its
   const fixtures = [
     { username: "reviewer-a", role: "member", grade: "11A" },
     { username: "reviewer-b", role: "member", grade: "11A" },
-    { username: "review-teacher", role: "moderator" },
+    { username: "review-teacher", role: "moderator", email: "teacher@example.test" },
     { username: "other-teacher", role: "moderator" },
     { username: "regular-admin", role: "admin" },
   ];
@@ -511,4 +518,12 @@ test("teacher feedback defaults to anonymous and named feedback reaches only its
   assert.equal(Object.hasOwn(olderClientEntry, "revealId"), false);
   await vm.runInContext('academics.removeAccount("reviewer-a")', context);
   assert.equal((await call("admin", revealPath, { id: ownerEntry.revealId })).status, 404);
+  for (let attempt = 0; attempt < 50 && feedbackEmails.length < 3; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.deepEqual(feedbackEmails.map(email => email.to[0]).sort(), ["coordinator@example.test", "teacher@example.test", "teacher@example.test"]);
+  for (const email of feedbackEmails) {
+    assert.match(email.text, /\/feedback/);
+    assert.doesNotMatch(email.text + email.html, /reviewer-[ab]|worked examples|demonstration made sense|Review of the new assignment/);
+  }
 });
