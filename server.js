@@ -2161,8 +2161,8 @@ async function routeApi(req, res, requestUrl) {
       record(FILES.invites, []),
       canModerate(user) && !fastState ? record(FILES.reports, []) : [],
       record(FILES.readReceipts, {}),
-      canModerate(user) && !fastState ? record(FILES.moderationLogs, []) : [],
-      !fastState && canModerate(user) ? record(FILES.logs, []) : [],
+      canOwn(user) && !fastState ? record(FILES.moderationLogs, []) : [],
+      canOwn(user) && !fastState ? record(FILES.logs, []) : [],
       canDev(user) && !fastState ? record(FILES.devConfig, {}) : {},
       record(FILES.voiceRooms, []),
       canDev(user) && !fastState ? record(FILES.bots, []) : [],
@@ -2223,8 +2223,8 @@ async function routeApi(req, res, requestUrl) {
       reports: fastState ? [] : safeActiveReports(visibleReports, settings),
       liveIpTracking: canOwn(user) ? liveIpTracking(users) : [],
       readReceipts: safeReadReceipts(readReceipts, user, { messages: visibleMessages, dms: visibleDms, dmGroups }),
-      moderationLogs: !fastState && canViewAuditLogs(user, settings) ? safeLogEntries(moderationLogs.slice(-Math.min(STATE_LOG_LIMIT, 250)), user) : [],
-      logs: canViewAuditLogs(user, settings) && !fastState ? safeLogEntries(logs.slice(0, STATE_LOG_LIMIT), user) : [],
+      moderationLogs: moderationLogs.slice(-Math.min(STATE_LOG_LIMIT, 250)),
+      logs: logs.slice(0, STATE_LOG_LIMIT),
       dev: canDev(user) && !fastState
         ? await buildDevState({ settings, rooms, messages, dms, dmGroups, files, accountRequests, users, store, reports, moderationLogs, logs, devConfig, bots, plugins, automod })
         : null,
@@ -2937,17 +2937,15 @@ async function routeApi(req, res, requestUrl) {
   }
 
   if (req.method === "POST" && pathname === "/api/logs/wipe") {
-    const settings = await readJson(FILES.settings, {});
-    if (!canViewAuditLogs(user, settings)) return json(res, 403, { error: "Selected moderator access required" });
-    if (!canOwn(user)) return ownerFailsafeTriggeredResponse(req, res, user, "system-and-moderation-logs-wipe");
+    if (!canOwn(user)) return json(res, 403, { error: "Owner admin access required" });
     const body = await readJsonBody(req);
     if (String(body.confirm || "").toUpperCase() !== "WIPE") return json(res, 400, { error: "Type WIPE to clear logs" });
     await Promise.all([writeJson(FILES.logs, []), writeJson(FILES.moderationLogs, [])]);
     await addSystemLog("logs.wiped", user.username, { note: String(body.note || "").slice(0, 160) }, req);
     const logs = await readJson(FILES.logs, []);
-    broadcastManagerLogs("logs:update", "logs", logs);
-    broadcastManagerLogs("moderation:update", "moderationLogs", []);
-    return json(res, 200, { logs: safeLogEntries(logs, user), moderationLogs: [] });
+    broadcastOwnerLogs("logs:update", "logs", logs);
+    broadcastOwnerLogs("moderation:update", "moderationLogs", []);
+    return json(res, 200, { logs, moderationLogs: [] });
   }
 
   if (req.method === "POST" && pathname === "/api/browser/history/wipe") {
@@ -2962,8 +2960,8 @@ async function routeApi(req, res, requestUrl) {
     await writeJson(FILES.logs, next);
     await addSystemLog("browser.history.wiped", user.username, { username: targetUsername }, req);
     const updated = await readJson(FILES.logs, []);
-    broadcastManagerLogs("logs:update", "logs", updated.slice(0, 300));
-    return json(res, 200, { logs: safeLogEntries(updated.slice(0, 300), user) });
+    broadcastOwnerLogs("logs:update", "logs", updated.slice(0, 300));
+    return json(res, 200, { logs: updated.slice(0, 300) });
   }
 
   if (req.method === "POST" && pathname === "/api/wipe/reports") {
@@ -4095,7 +4093,7 @@ async function routeApi(req, res, requestUrl) {
       updatedAt: new Date().toISOString(),
     });
     const permanentPromotion = nextRole === "admin" && normalizeRole(previous.role) !== "admin" && !wantsTempAdmin;
-    const promotedFeatures = ["strikes", "room-controls", "reports", "audit-logs", "member-actions", "content-moderation", "account-requests", "account-management", "live-ip-tracking", "announcements", "store-management", "auto-moderation", "voice-management", "service-scaling", "system-logs"];
+    const promotedFeatures = ["strikes", "room-controls", "reports", "member-actions", "content-moderation", "account-requests", "account-management", "live-ip-tracking", "announcements", "store-management", "auto-moderation", "voice-management", "service-scaling"];
     const nextSettings = permanentPromotion
       ? {
         ...settings,
@@ -6532,9 +6530,9 @@ function broadcastPeerDeparture(peer) {
   }
 }
 
-function broadcastManagerLogs(type, field, entries) {
+function broadcastOwnerLogs(type, field, entries) {
   for (const client of realtimeClients()) {
-    if (canManage(client)) deliverRealtime(client, { type, [field]: safeLogEntries(entries, client) });
+    if (canOwn(client)) deliverRealtime(client, { type, [field]: entries });
   }
 }
 
@@ -7222,39 +7220,6 @@ function safeProfiles(profiles, users, viewer) {
     };
   }
   return result;
-}
-
-function safeLogEntries(entries, viewer) {
-  const logs = Array.isArray(entries) ? entries : [];
-  if (canOwn(viewer)) return logs;
-  return logs.filter(entry => !isRecoveryOwner({ username: entry?.actor }) &&
-    !isRecoveryOwner({ username: entry?.target }) &&
-    !isRecoveryOwner({ username: entry?.details?.username }))
-    .map(entry => safeLogEntry(entry));
-}
-
-function safeLogEntry(entry = {}) {
-  const safe = {};
-  for (const field of ["id", "actor", "action", "target", "note", "createdAt"]) {
-    if (entry[field] !== undefined) safe[field] = entry[field];
-  }
-  if (entry.details && typeof entry.details === "object") {
-    const details = {};
-    for (const [key, value] of Object.entries(entry.details)) {
-      const lower = String(key || "").toLowerCase();
-      if (["email", "phone", "ip", "device", "token", "password", "secret", "authorization", "cookie", "location"].some((term) => lower.includes(term))) {
-        details[key] = "[redacted]";
-      } else if (Array.isArray(value)) {
-        details[key] = value.slice(0, 20).map((item) => typeof item === "string" ? item.slice(0, 120) : item);
-      } else if (value && typeof value === "object") {
-        details[key] = "[object]";
-      } else {
-        details[key] = typeof value === "string" ? value.slice(0, 180) : value;
-      }
-    }
-    safe.details = details;
-  }
-  return safe;
 }
 
 function presenceList(profiles, viewer, canSee) {
@@ -8684,7 +8649,7 @@ function safeSettings(settings, viewer = null) {
     shutdownReason: settings.serverEnabled === false ? String(settings.shutdownReason || "") : "",
     delegatedAdminFeatures: canOwn(viewer) ? sanitizeDelegatedAdminFeatures(settings.delegatedAdminFeatures || {}) : undefined,
     moderationCapabilities: canModerate(viewer)
-      ? ["strikes", "room-controls", "reports", "audit-logs", "member-actions", "content-moderation", "account-requests", "account-management", "live-ip-tracking", "announcements", "store-management", "auto-moderation", "voice-management", "service-scaling", "system-logs"].filter((capability) => canUseModerationCapability(viewer, settings, capability))
+      ? ["strikes", "room-controls", "reports", "member-actions", "content-moderation", "account-requests", "account-management", "live-ip-tracking", "announcements", "store-management", "auto-moderation", "voice-management", "service-scaling"].filter((capability) => canUseModerationCapability(viewer, settings, capability))
       : [],
   };
 }
@@ -9679,7 +9644,7 @@ function canModerate(user) {
 
 function sanitizeDelegatedAdminFeatureList(source) {
   const values = Array.isArray(source) ? source : String(source || "").split(/[\n,;]/);
-  const allowed = new Set(["strikes", "room-controls", "reports", "audit-logs", "member-actions", "content-moderation", "account-requests", "account-management", "live-ip-tracking", "announcements", "store-management", "auto-moderation", "voice-management", "service-scaling", "system-logs"]);
+  const allowed = new Set(["strikes", "room-controls", "reports", "member-actions", "content-moderation", "account-requests", "account-management", "live-ip-tracking", "announcements", "store-management", "auto-moderation", "voice-management", "service-scaling"]);
   return Array.from(new Set(values.map((value) => String(value || "").trim().toLowerCase()).filter((value) => allowed.has(value))));
 }
 
@@ -9707,14 +9672,6 @@ function canUseModerationCapability(user, settings, capability) {
 function sanitizeModeratorLogAccessUsers(source) {
   const list = Array.isArray(source) ? source : String(source || "").split(/[\n,;]/);
   return Array.from(new Set(list.map(normalizeUsername).filter(Boolean))).slice(0, 50);
-}
-
-function canViewAuditLogs(user, settings = {}) {
-  if (canManage(user)) return true;
-  if (!canModerate(user)) return false;
-  if (canUseModerationCapability(user, settings, "audit-logs")) return true;
-  const allowed = sanitizeModeratorLogAccessUsers(settings.moderationSettings && settings.moderationSettings.logAccessUsers);
-  return allowed.includes(normalizeUsername(user && user.username));
 }
 
 function isUserBanned(user) {
@@ -10058,7 +10015,7 @@ async function addModerationLog(actor, action, target, note) {
     createdAt: new Date().toISOString(),
   });
   await writeJson(FILES.moderationLogs, logs.slice(0, 2000));
-  broadcastManagerLogs("moderation:update", "moderationLogs", logs.slice(0, 250));
+  broadcastOwnerLogs("moderation:update", "moderationLogs", logs.slice(0, 250));
 }
 
 async function addSystemLog(action, actor, details = {}, req = null) {
@@ -10075,7 +10032,7 @@ async function addSystemLog(action, actor, details = {}, req = null) {
   logs.unshift(entry);
   const next = logs.slice(0, 3000);
   await writeJson(FILES.logs, next);
-  broadcastManagerLogs("logs:update", "logs", next.slice(0, 300));
+  broadcastOwnerLogs("logs:update", "logs", next.slice(0, 300));
 }
 
 function redactLogDetails(value, depth = 0) {

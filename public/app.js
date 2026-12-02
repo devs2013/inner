@@ -512,7 +512,6 @@ function cacheElements() {
     "emailAnnouncements",
     "emailLoginFailures",
     "strikeEmails",
-    "moderatorLogAccessUsers",
     "emailGeneral",
     "emailContactNoreply",
     "emailContactReports",
@@ -561,7 +560,6 @@ function cacheElements() {
     "delegatedAdminStrikes",
     "delegatedAdminRoomControls",
     "delegatedAdminReports",
-    "delegatedAdminAuditLogs",
     "delegatedAdminMemberActions",
     "delegatedAdminContentModeration",
     "saveDelegatedAdminFeaturesButton",
@@ -728,9 +726,6 @@ function cacheElements() {
     "reportList",
     "exportModerationLogsButton",
     "moderationLogList",
-    "moderatorAuditPanel",
-    "moderatorAuditList",
-    "moderatorExportLogsButton",
     "logList",
     "exportLogsButton",
     "logSearchInput",
@@ -1122,7 +1117,6 @@ function bindEvents() {
   });
   els.exportLogsButton.addEventListener("click", () => exportLogs("system"));
   els.exportModerationLogsButton.addEventListener("click", () => exportLogs("moderation"));
-  if (els.moderatorExportLogsButton) els.moderatorExportLogsButton.addEventListener("click", () => exportLogs("system"));
   els.createBackupButton.addEventListener("click", createBackup);
   els.wipeLogsButton.addEventListener("click", wipeLogs);
   els.wipeReportsButton.addEventListener("click", () => wipeUtility("reports"));
@@ -1684,10 +1678,12 @@ async function loadState() {
 }
 
 async function hydrateAdminState() {
-  if ((!hasBuiltInControlAccess() && !canViewAuditLogs()) || state.adminStateLoaded || state.adminStateHydrating) return;
+  if (!hasBuiltInControlAccess() || state.adminStateLoaded || state.adminStateHydrating) return;
+  const session = state.csrfToken;
   state.adminStateHydrating = true;
   try {
     const data = await api("/api/state");
+    if (!state.loggedIn || state.csrfToken !== session) return;
     state.accountRequests = data.accountRequests || [];
     state.backups = data.backups || [];
     state.reports = data.reports || [];
@@ -1710,6 +1706,8 @@ async function hydrateAdminState() {
 
 function showLogin(message = "", options = {}) {
   state.loggedIn = false;
+  state.logs = [];
+  state.moderationLogs = [];
   clearTimeout(featureReleaseTimer);
   state.featureReleases = {};
   window.ConnectifiPersonalNotes?.signOut();
@@ -1757,7 +1755,7 @@ function showView(viewName, options = {}) {
   if (viewName === "moderator" && !isModerator()) viewName = "dashboard";
   if (viewName === "hmd" && !isDev()) viewName = "dashboard";
   if (viewName === "secret" && !secretMessagingEnabled()) viewName = "dashboard";
-  if (["admin", "hmd"].includes(viewName) || (viewName === "moderator" && canViewAuditLogs())) hydrateAdminState().catch(() => {});
+  if (["admin", "hmd"].includes(viewName)) hydrateAdminState().catch(() => {});
   const feature = viewFeature(viewName);
   if (feature && viewName !== "profile" && !featureAvailable(feature)) {
     notify(lockMessage(feature) || `${featureLabel(feature)} is not available for this account`);
@@ -2733,7 +2731,6 @@ function serverSettingsPayload(extra = {}) {
     },
     moderationSettings: {
       ...(state.settings.moderationSettings || {}),
-      logAccessUsers: splitUserList(els.moderatorLogAccessUsers ? els.moderatorLogAccessUsers.value : ""),
     },
     reportRetentionDays: Math.max(1, Math.min(3650, Number(els.reportRetentionDays ? els.reportRetentionDays.value : state.settings.reportRetentionDays || 30))),
     chessUrl: normalizeExternalUrl(els.chessUrlInput ? els.chessUrlInput.value : ""),
@@ -7844,7 +7841,6 @@ function renderServerInner() {
   }
   setInputIfNotFocused(els.emailAnnouncements, Array.isArray(routes.announcements) ? routes.announcements.join(", ") : "");
   setInputIfNotFocused(els.emailLoginFailures, Array.isArray(routes.loginFailures) ? routes.loginFailures.join(", ") : "");
-  setInputIfNotFocused(els.moderatorLogAccessUsers, Array.isArray(state.settings.moderationSettings && state.settings.moderationSettings.logAccessUsers) ? state.settings.moderationSettings.logAccessUsers.join(", ") : "");
   setInputIfNotFocused(els.emailGeneral, Array.isArray(routes.general) ? routes.general.join(", ") : "");
   const contacts = state.settings.emailContacts || {};
   setInputIfNotFocused(els.emailContactNoreply, contacts.noreply || "noreply@connectifi.in");
@@ -7896,7 +7892,7 @@ function renderServerInner() {
   if (els.ownerCheckinCode) els.ownerCheckinCode.disabled = !admin || !canSubmitOwnerCheckin;
   if (els.submitOwnerCheckinButton) els.submitOwnerCheckinButton.disabled = !admin || !canSubmitOwnerCheckin;
   if (els.testOwnerCheckinButton) els.testOwnerCheckinButton.disabled = !admin || Boolean((state.settings.ownerCheckin || {}).pending);
-  [els.roomNameInput, els.signupMode, els.requireContact, els.acceptedEmailDomains, els.adminContactEmail, els.passwordResetEnabled, els.requireProfileUpdate, els.triggerProfileUpdateButton, els.clearProfileUpdateButton, els.reportEmails, els.strikeEmails, els.emailReports, els.emailAccounts, els.emailAnnouncements, els.emailLoginFailures, els.moderatorLogAccessUsers, els.emailGeneral, els.emailContactNoreply, els.emailContactReports, els.emailContactSecurity, els.emailContactSupport, els.emailContactAdmin, els.testEmailRoute, els.reportRetentionDays, els.chessUrlInput, els.gameLinksInput, els.persistentDefaultEnabled, els.persistentGrades, els.persistentRoles, els.persistentRooms, els.serverEnabled, els.saveServerButton, els.shutdownServerButton, els.restartServerButton, els.ownerCheckinTime, els.saveOwnerCheckinScheduleButton].forEach((input) => {
+  [els.roomNameInput, els.signupMode, els.requireContact, els.acceptedEmailDomains, els.adminContactEmail, els.passwordResetEnabled, els.requireProfileUpdate, els.triggerProfileUpdateButton, els.clearProfileUpdateButton, els.reportEmails, els.strikeEmails, els.emailReports, els.emailAccounts, els.emailAnnouncements, els.emailLoginFailures, els.emailGeneral, els.emailContactNoreply, els.emailContactReports, els.emailContactSecurity, els.emailContactSupport, els.emailContactAdmin, els.testEmailRoute, els.reportRetentionDays, els.chessUrlInput, els.gameLinksInput, els.persistentDefaultEnabled, els.persistentGrades, els.persistentRoles, els.persistentRooms, els.serverEnabled, els.saveServerButton, els.shutdownServerButton, els.restartServerButton, els.ownerCheckinTime, els.saveOwnerCheckinScheduleButton].forEach((input) => {
     if (!input) return;
     input.disabled = !admin;
   });
@@ -8205,7 +8201,6 @@ function renderModeratorPanel() {
 
   if (!els.moderatorRoomList) return;
   els.moderatorRoomList.replaceChildren();
-  renderModeratorAuditLogs();
   renderModeratorStrikeAccounts();
   if (!moderator) return;
   const rooms = (state.rooms || []).slice().sort((left, right) => String(left.name || left.id).localeCompare(String(right.name || right.id)));
@@ -8418,31 +8413,6 @@ function localInputDate() {
   const now = new Date();
   const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000);
   return local.toISOString().slice(0, 10);
-}
-
-function renderModeratorAuditLogs() {
-  const allowed = canViewAuditLogs();
-  if (els.moderatorAuditPanel) els.moderatorAuditPanel.classList.toggle("hidden", !allowed);
-  if (!els.moderatorAuditList || !allowed) return;
-  els.moderatorAuditList.replaceChildren();
-  const records = [...(state.logs || []), ...(state.moderationLogs || [])]
-    .sort((left, right) => String(right.createdAt || "").localeCompare(String(left.createdAt || "")))
-    .slice(0, 120);
-  if (!records.length) {
-    els.moderatorAuditList.append(emptyBlock("No audit activity yet"));
-    return;
-  }
-  records.forEach((entry) => {
-    const details = entry.details && typeof entry.details === "object"
-      ? Object.entries(entry.details).slice(0, 3).map(([key, value]) => `${key}: ${Array.isArray(value) ? value.join(", ") : String(value)}`)
-      : [];
-    els.moderatorAuditList.append(adminCard(entry.action || "event", entry.actor || "system", [
-      entry.target || "",
-      entry.note || "",
-      ...details,
-      formatDate(entry.createdAt),
-    ].filter(Boolean)));
-  });
 }
 
 async function searchModeratorAccounts(event) {
@@ -9456,7 +9426,7 @@ function renderReports() {
   if (els.reportList && isOwner()) renderReportList(els.reportList);
   if (els.moderatorReportList && canUseModeratorCapability("reports")) renderReportList(els.moderatorReportList);
 
-  if (els.moderationLogList && canViewAuditLogs()) {
+  if (els.moderationLogList && isOwner()) {
     els.moderationLogList.replaceChildren();
     const visibleModerationLogs = filteredModerationLogs();
     if (!state.moderationLogs.length) {
@@ -9548,7 +9518,7 @@ function contactLine(label, contact) {
 }
 
 function renderLogs() {
-  if (!els.logList || !canViewAuditLogs()) return;
+  if (!els.logList || !isOwner()) return;
   setInputIfNotFocused(els.logSearchInput, state.logSearch || "");
   setInputIfNotFocused(els.logDateInput, state.logDate || "");
   els.logList.replaceChildren();
@@ -11501,7 +11471,7 @@ async function copyText(text) {
 }
 
 function exportLogs(kind) {
-  if (!canViewAuditLogs()) return notify("Selected moderator access required");
+  if (!isOwner()) return notify("Owner admin access required");
   const exportedAt = new Date().toISOString();
   const filters = {
     search: state.logSearch || "",
@@ -11594,16 +11564,6 @@ function isDev() {
 
 function isModerator() {
   return state.user && ["moderator", "admin", "hmd", "dev"].includes(state.user.role);
-}
-
-function canViewAuditLogs() {
-  if (hasBuiltInControlAccess()) return true;
-  if (canUseModeratorCapability("audit-logs")) return true;
-  const allowed = state.settings && state.settings.moderationSettings && Array.isArray(state.settings.moderationSettings.logAccessUsers)
-    ? state.settings.moderationSettings.logAccessUsers
-    : [];
-  const username = String(state.user && state.user.username || "").toLowerCase();
-  return isModerator() && allowed.map((entry) => String(entry || "").toLowerCase()).includes(username);
 }
 
 function canUseModeratorCapability(capability) {
