@@ -141,7 +141,7 @@ const FILES = {
   uploadIncidents: path.join(DATA_DIR, "upload-incidents.json"),
 };
 
-const schoolFeatures = createSchool({ readJson, writeJson, FILES, canManage, canModerate, canAccessRoom, questionnaireAudience, readJsonBody, json, broadcast });
+const schoolFeatures = createSchool({ readJson, writeJson, FILES, canManage, canModerate, canAccessRoom, canSeeDirectoryAccount, questionnaireAudience, readJsonBody, json, broadcast });
 const uploadAlerts = createUploadAlerts({ readJson, writeJson, FILES, sendDirectEmail: (...args) => sendDirectEmail(...args), adminEmails: REPORT_EMAILS, log: (message) => console.error(message) });
 const resumableUploads = createResumable({ directory: path.join(DATA_DIR, "upload-staging"), readJsonBody, json, upload: saveUploadLimited, validateContext: (context, user) => schoolFeatures.uploadAccess(context, user) });
 
@@ -1853,7 +1853,7 @@ async function routeApi(req, res, requestUrl) {
           "Open Connectifi to continue.",
         ].filter(Boolean).join("\n"), { route: "signups", contactType: "support", fromContact: false, actionLabel: "Open Connectifi", ctaUrl: publicBaseUrl(req) }).catch(() => {});
       }
-      broadcastManagers({ type: "users:update", users: users.map(safeUser) });
+      broadcastUserDirectory(users);
       return json(res, 201, { user: safeUser(account) });
     });
   }
@@ -2174,7 +2174,7 @@ async function routeApi(req, res, requestUrl) {
     const rooms = roomsWithRoster(storedRooms, users, academicSettings);
     if (clearExpiredUserRestrictions(users)) {
       await writeJson(FILES.users, users);
-      broadcastManagers({ type: "users:update", users: users.map(safeUser) });
+      broadcastUserDirectory(users);
     }
     const visibleReports = canUseModerationCapability(user, settings, "reports") ? pruneReportsForSettings(reports, settings) : [];
     if (canUseModerationCapability(user, settings, "reports") && visibleReports.length !== reports.length) {
@@ -2214,7 +2214,7 @@ async function routeApi(req, res, requestUrl) {
       emailStatus: canManage(user) && !fastState ? emailProviderStatus() : null,
       vpn: canOwn(user) ? safeVpn(vpn) : { enabled: Boolean(vpn.enabled), location: String(vpn.location || "") },
       locations: canOwn(user) ? vpnLocations : [],
-      users: canManage(user) ? users.map((entry) => safeUser(entry, user)) : [],
+      users: canManage(user) ? safeAccountDirectory(users, user) : [],
       people: visiblePeople,
       backups: fastState ? [] : backups,
       profiles: safeProfiles(profiles, visiblePeople, user),
@@ -2736,7 +2736,7 @@ async function routeApi(req, res, requestUrl) {
         updatedBy: user.username,
       };
       await writeJson(FILES.users, users);
-      broadcastManagers({ type: "users:update", users: users.map(safeUser) });
+      broadcastUserDirectory(users);
     }
     profiles = await updateProfile(user.username, () => next);
     const classRoom = normalizeGrade(user.grade) !== next.grade
@@ -2757,7 +2757,7 @@ async function routeApi(req, res, requestUrl) {
     const users = await readJson(FILES.users, []);
     const profiles = await readJson(FILES.profiles, {});
     const recipient = users.find((entry) => entry.username.toLowerCase() === to.toLowerCase());
-    if (!recipient) return json(res, 404, { error: "Account not found" });
+    if (!recipient || !canSeeDirectoryAccount(user, recipient)) return json(res, 404, { error: "Account not found" });
     if (!canOwn(user) && !friendGradeAllowed(user, recipient, searchProof, profiles[user.username], profiles[recipient.username])) {
       return json(res, 403, { error: "You can only add people in your grade unless you search their exact username." });
     }
@@ -2799,6 +2799,7 @@ async function routeApi(req, res, requestUrl) {
       .flatMap((entry) => [entry.from, entry.to])
       .map((name) => String(name || "").toLowerCase()));
     const people = users
+      .filter((entry) => canSeeDirectoryAccount(user, entry))
       .filter((entry) => entry.username.toLowerCase() !== user.username.toLowerCase())
       .filter((entry) => !currentFriends.has(entry.username.toLowerCase()))
       .filter((entry) => !pendingFriends.has(entry.username.toLowerCase()))
@@ -3458,7 +3459,8 @@ async function routeApi(req, res, requestUrl) {
 
     const body = await readJsonBody(req);
     const users = await readJson(FILES.users, []);
-    const validUsers = new Map(users.map((entry) => [entry.username.toLowerCase(), entry.username]));
+    const validUsers = new Map(users.filter(entry => canSeeDirectoryAccount(user, entry))
+      .map((entry) => [entry.username.toLowerCase(), entry.username]));
     const participants = normalizeUsernameList(body.participants)
       .map((name) => validUsers.get(name.toLowerCase()))
       .filter(Boolean);
@@ -3516,7 +3518,7 @@ async function routeApi(req, res, requestUrl) {
       participants = group.participants;
     } else {
       recipient = users.find((entry) => entry.username.toLowerCase() === to.toLowerCase());
-      if (!recipient) return json(res, 404, { error: "Account not found" });
+      if (!recipient || !canSeeDirectoryAccount(user, recipient)) return json(res, 404, { error: "Account not found" });
       if (!canManage(user)) {
         const friends = await readJson(FILES.friends, { requests: [], friendships: [] });
         if (!areFriends(friends, user.username, recipient.username)) {
@@ -3937,9 +3939,9 @@ async function routeApi(req, res, requestUrl) {
         password.length >= MIN_PASSWORD_LENGTH ? "Use the password your admin just set." : "Use the password you chose when requesting the account.",
       ].join("\n"), { route: "accountApprovals", contactType: "support", fromContact: false, actionLabel: "Open Connectifi", ctaUrl: publicBaseUrl(req) });
     }
-    broadcastManagers({ type: "users:update", users: users.map(safeUser) });
+    broadcastUserDirectory(users);
     broadcastManagers({ type: "account-requests:update", accountRequests: safeAccountRequests(requests) });
-    return json(res, 201, { users: users.map((entry) => safeUser(entry, user)), accountRequests: safeAccountRequests(requests, user), user: safeUser(account, user) });
+    return json(res, 201, { users: safeAccountDirectory(users, user), accountRequests: safeAccountRequests(requests, user), user: safeUser(account, user) });
   }
 
   if (req.method === "POST" && pathname === "/api/users") {
@@ -4014,8 +4016,8 @@ async function routeApi(req, res, requestUrl) {
         grade ? `Grade: ${grade}` : "",
       ].filter(Boolean).join("\n"), { route: "accountCreated", contactType: "support", fromContact: false, actionLabel: "Open Connectifi", ctaUrl: publicBaseUrl(req) });
     }
-    broadcastManagers({ type: "users:update", users: users.map(safeUser) });
-    return json(res, 201, { users: users.map((entry) => safeUser(entry, user)) });
+    broadcastUserDirectory(users);
+    return json(res, 201, { users: safeAccountDirectory(users, user) });
   }
 
   if (req.method === "POST" && pathname === "/api/users/update") {
@@ -4111,9 +4113,9 @@ async function routeApi(req, res, requestUrl) {
       await expireUserSessions(username);
     }
     await broadcastProfileUpdate(profiles, users);
-    broadcastManagers({ type: "users:update", users: users.map(safeUser) });
+    broadcastUserDirectory(users);
     if (permanentPromotion) broadcastSettings(nextSettings);
-    return json(res, 200, { users: users.map((entry) => safeUser(entry, user)), profiles: safeProfiles(profiles, users, user) });
+    return json(res, 200, { users: safeAccountDirectory(users, user), profiles: safeProfiles(profiles, users, user) });
   }
 
   if (req.method === "GET" && pathname === "/api/users/files") {
@@ -4155,8 +4157,8 @@ async function routeApi(req, res, requestUrl) {
     });
     if (result.error) return json(res, result.status, { error: result.error });
     await addSystemLog("account.privilege.changed", user.username, { username, access: body.access }, req);
-    broadcastManagers({ type: "users:update", users: result.users.map(safeUser) });
-    return json(res, 200, { users: result.users.map(account => safeUser(account, user)) });
+    broadcastUserDirectory(result.users);
+    return json(res, 200, { users: safeAccountDirectory(result.users, user) });
   }
 
   if (req.method === "DELETE" && pathname.startsWith("/api/users/")) {
@@ -4194,8 +4196,8 @@ async function routeApi(req, res, requestUrl) {
     if (result.error) return json(res, result.status, { error: result.error });
     const next = result.next;
     await addSystemLog("account.deleted", user.username, { username: result.username }, req);
-    broadcastManagers({ type: "users:update", users: next.map(safeUser) });
-    return json(res, 200, canOwn(user) ? { users: next.map(entry => safeUser(entry, user)) } : { ok: true });
+    broadcastUserDirectory(next);
+    return json(res, 200, canOwn(user) ? { users: safeAccountDirectory(next, user) } : { ok: true });
   }
 
   if (req.method === "POST" && pathname === "/api/users/ban") {
@@ -4227,8 +4229,8 @@ async function routeApi(req, res, requestUrl) {
     } else {
       clearBanExpiry(username);
     }
-    broadcastManagers({ type: "users:update", users: users.map(safeUser) });
-    return json(res, 200, { users: users.map((entry) => safeUser(entry, user)) });
+    broadcastUserDirectory(users);
+    return json(res, 200, { users: safeAccountDirectory(users, user) });
   }
 
   if (req.method === "GET" && pathname === "/api/moderation/accounts") {
@@ -4240,6 +4242,7 @@ async function routeApi(req, res, requestUrl) {
     if (query.length < 2) return json(res, 200, { users: [] });
     const users = await readJson(FILES.users, []);
     const matches = users
+      .filter((entry) => canSeeDirectoryAccount(user, entry))
       .filter((entry) => [entry.username, entry.email, entry.displayName].some((value) => String(value || "").toLowerCase().includes(query)))
       .filter((entry) => canOwn(user) || !canOwn(entry))
       .slice(0, 30)
@@ -4294,7 +4297,7 @@ async function routeApi(req, res, requestUrl) {
       await addSystemLog("user.strike.threshold.reset", user.username, { username, reason }, req);
     }
     await writeJson(FILES.users, users);
-    broadcastManagers({ type: "users:update", users: users.map((entry) => safeUser(entry, user)) });
+    broadcastUserDirectory(users);
     return json(res, 200, { user: safeUser(users[index], user), strikes: users[index].strikes, thresholdReset, seriousAlertSent });
   }
 
@@ -4318,7 +4321,7 @@ async function routeApi(req, res, requestUrl) {
     const detail = removeAll ? `Cleared ${strikes.length} strike${strikes.length === 1 ? "" : "s"}` : "Removed one strike";
     await addModerationLog(user.username, removeAll ? "user:strikes-cleared" : "user:strike-removed", username, detail);
     await addSystemLog(removeAll ? "user.strikes.cleared" : "user.strike.removed", user.username, { username, strikeId: removeAll ? "" : strikeId, removed: removeAll ? strikes.length : 1 }, req);
-    broadcastManagers({ type: "users:update", users: users.map((entry) => safeUser(entry, user)) });
+    broadcastUserDirectory(users);
     return json(res, 200, { user: safeUser(users[index], user), strikes: users[index].strikes, removed: removeAll ? strikes.length : 1 });
   }
 
@@ -4358,8 +4361,8 @@ async function routeApi(req, res, requestUrl) {
     };
     await writeJson(FILES.users, users);
     await addModerationLog(user.username, minutes > 0 ? "user:mute" : "user:unmute", username, shadowMuted ? "shadow mute" : "");
-    broadcastManagers({ type: "users:update", users: users.map(safeUser) });
-    return json(res, 200, { users: users.map((entry) => safeUser(entry, user)) });
+    broadcastUserDirectory(users);
+    return json(res, 200, { users: safeAccountDirectory(users, user) });
   }
 
   if (req.method === "POST" && pathname === "/api/users/kick") {
@@ -4751,8 +4754,8 @@ async function routeApi(req, res, requestUrl) {
     };
     await writeJson(FILES.users, users);
     await expireUserSessions(username);
-    broadcastManagers({ type: "users:update", users: users.map(safeUser) });
-    return json(res, 200, { users: users.map((entry) => safeUser(entry, user)) });
+    broadcastUserDirectory(users);
+    return json(res, 200, { users: safeAccountDirectory(users, user) });
   }
 
   if (req.method === "POST" && pathname === "/api/email/test") {
@@ -6120,7 +6123,7 @@ async function removeClient(id) {
   if (!client) return;
   const previousVoiceRoom = client.voiceRoomId;
   wsClients.delete(id);
-  broadcast({ type: "peer:left", peerId: id, username: client.username });
+  broadcastPeerDeparture(client);
   if (previousVoiceRoom) {
     const roomInfo = await resolveRealtimeRoom(previousVoiceRoom, client, { allowAfterLeave: true }).catch(() => null);
     broadcastRealtimeRoom({ type: "voice:update", roomId: previousVoiceRoom, peers: voicePeers(previousVoiceRoom) }, roomInfo);
@@ -6512,6 +6515,23 @@ function broadcastManagers(payload) {
   }
 }
 
+function broadcastUserDirectory(users) {
+  for (const client of wsClients.values()) {
+    if (canManage(client)) {
+      const accounts = users.filter(account => canOwn(client) || canSeeDirectoryAccount(client, account)).map(account => safeUser(account));
+      sendWs(client, { type: "users:update", users: accounts });
+    }
+  }
+}
+
+function broadcastPeerDeparture(peer) {
+  const payload = { type: "peer:left", peerId: peer.id, username: peer.username };
+  if (!isRecoveryOwner(peer)) return broadcast(payload);
+  for (const client of realtimeClients()) {
+    if (canSeeDirectoryAccount(client, peer)) deliverRealtime(client, payload);
+  }
+}
+
 function broadcastManagerLogs(type, field, entries) {
   for (const client of realtimeClients()) {
     if (canManage(client)) deliverRealtime(client, { type, [field]: safeLogEntries(entries, client) });
@@ -6746,7 +6766,7 @@ function revokeSession(token, persist = true) {
   for (const [id, client] of httpRealtimeClients) {
     if (client.sessionToken === token) {
       httpRealtimeClients.delete(id);
-      broadcast({ type: "peer:left", peerId: id, username: client.username });
+      broadcastPeerDeparture(client);
     }
   }
   return write;
@@ -7002,6 +7022,14 @@ function firstForwardedValue(value) {
     .trim();
 }
 
+function canSeeDirectoryAccount(viewer, account) {
+  return !isRecoveryOwner(account) || isRecoveryOwner(viewer);
+}
+
+function safeAccountDirectory(users, viewer) {
+  return users.filter(account => canOwn(viewer) || canSeeDirectoryAccount(viewer, account)).map(account => safeUser(account, viewer));
+}
+
 function safeUser(user, viewer = null) {
   const ownerView = canOwn(viewer);
   const selfView = Boolean(viewer && String(viewer.username || "").toLowerCase() === String(user.username || "").toLowerCase());
@@ -7082,7 +7110,9 @@ function publicUser(user, profile = {}) {
 }
 
 function statePeopleForUser(users, profiles, viewer, friends = { friendships: [] }, messages = [], dms = []) {
-  if (canOwn(viewer)) return (users || []).map((entry) => publicUser(entry, profiles[entry.username]));
+  if (canOwn(viewer)) {
+    return (users || []).filter(entry => canSeeDirectoryAccount(viewer, entry)).map(entry => publicUser(entry, profiles[entry.username]));
+  }
   const viewerName = normalizeUsername(viewer && viewer.username);
   const visible = new Set([viewerName]);
   for (const friendship of friends.friendships || []) {
@@ -7101,7 +7131,7 @@ function statePeopleForUser(users, profiles, viewer, friends = { friendships: []
   return (users || [])
     .filter((entry) => {
       const username = normalizeUsername(entry && entry.username);
-      if (!username) return false;
+      if (!username || !canSeeDirectoryAccount(viewer, entry)) return false;
       return visible.has(username) || friendCandidateAllowed(viewer, entry, "", profiles[entry.username], profiles[viewerName]);
     })
     .map((entry) => publicUser(entry, profiles[entry.username]));
@@ -7167,6 +7197,7 @@ function sanitizeProfile(profile) {
 function safeProfiles(profiles, users, viewer) {
   const result = {};
   for (const user of users || []) {
+    if (!canSeeDirectoryAccount(viewer, user)) continue;
     const profile = sanitizeProfile({
       ...defaultProfile(user.username),
       ...(profiles[user.username] || {}),
@@ -7243,16 +7274,17 @@ function safeFriendState(friends, user) {
   const username = user.username;
   return {
     friends: (friends.friendships || [])
-      .filter((entry) => Array.isArray(entry.users) && entry.users.includes(username))
+      .filter((entry) => Array.isArray(entry.users) && entry.users.includes(username) &&
+        entry.users.every(name => canSeeDirectoryAccount(user, { username: name })))
       .map((entry) => ({
         id: entry.id,
         username: entry.users.find((name) => name !== username),
         createdAt: entry.createdAt || "",
       })),
     incoming: (friends.requests || [])
-      .filter((entry) => entry.to === username && entry.status === "pending"),
+      .filter((entry) => entry.to === username && entry.status === "pending" && canSeeDirectoryAccount(user, { username: entry.from })),
     outgoing: (friends.requests || [])
-      .filter((entry) => entry.from === username && entry.status === "pending"),
+      .filter((entry) => entry.from === username && entry.status === "pending" && canSeeDirectoryAccount(user, { username: entry.to })),
   };
 }
 
@@ -7326,12 +7358,12 @@ function onlineVisibility(users, friends) {
   }
   return viewer => {
     if (!viewer) return () => false;
-    if (canManage(viewer)) return target => Boolean(target);
+    if (canManage(viewer)) return target => Boolean(target) && canSeeDirectoryAccount(viewer, target);
     const viewerName = String(viewer.username || "").toLowerCase();
     const viewerGrade = gradeYear(viewer.grade);
     const groups = memberships.get(viewerName) || [];
     return target => {
-      if (!target) return false;
+      if (!target || !canSeeDirectoryAccount(viewer, target)) return false;
       const name = String(target.username || "").toLowerCase();
       return viewerName === name ||
         (Boolean(viewerGrade) && viewerGrade === (gradeByName.get(name) ?? gradeYear(target.grade))) ||
@@ -9727,7 +9759,7 @@ function scheduleBanExpiry(username, bannedUntil) {
     const users = await readJson(FILES.users, []);
     if (clearExpiredUserRestrictions(users)) {
       await writeJson(FILES.users, users);
-      broadcastManagers({ type: "users:update", users: users.map(safeUser) });
+      broadcastUserDirectory(users);
     }
   }, delay);
   if (timer.unref) timer.unref();
@@ -9968,7 +10000,7 @@ async function issueMutedWordStrike(user, req) {
   }
 
   await writeJson(FILES.users, users);
-  broadcastManagers({ type: "users:update", users: users.map((entry) => safeUser(entry, user)) });
+  broadcastUserDirectory(users);
   return { thresholdReset, strikeCount: Array.isArray(users[index].strikes) ? users[index].strikes.length : 0 };
 }
 

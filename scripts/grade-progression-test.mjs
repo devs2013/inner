@@ -214,6 +214,14 @@ test("server-managed owner uses a session-only password login and controls privi
   const ownerHeaders = { Cookie: setCookie.split(";")[0], "X-CSRF-Token": account.csrfToken };
   assert.equal((await call("admin2", "/api/passkeys/register/options", {}, ownerHeaders)).status, 403);
   assert.equal((await call("admin2", "/api/users/privilege", { username: "staff-admin", access: "owner" })).status, 403);
+  const directory = (await call("admin2", "/api/state?fast=1")).data;
+  assert.ok(directory.users.some(user => user.username === "admin2013"));
+  assert.ok(directory.people.every(user => user.username !== "admin2013"));
+  assert.equal(Object.hasOwn(directory.profiles, "admin2013"), false);
+  const candidates = await call("student0", "/api/friends/candidates?q=admin2013");
+  assert.equal(candidates.status, 200);
+  assert.deepEqual(candidates.data.people, []);
+  assert.equal((await call("student0", "/api/friends/request", { to: "admin2013", search: "admin2013" })).status, 404);
   const change = access => call("admin2", "/api/users/privilege", { username: "staff-admin", access }, ownerHeaders);
   assert.equal((await change("owner")).data.users.find(user => user.username === "staff-admin").owner, true);
   assert.equal((await change("moderator")).data.users.find(user => user.username === "staff-admin").role, "moderator");
