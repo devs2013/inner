@@ -18,10 +18,12 @@ const createUploadAlerts = require("./lib/upload-alerts");
 const directory = await mkdtemp(path.join(tmpdir(), "connectifi-school-"));
 const source = await readFile(path.join(root, "server.js"), "utf8");
 const feedbackEmails = [];
+const reportEmails = [];
 const fixtureFetch = (url, options) => {
   if (url !== "https://api.resend.com/emails") return fetch(url, options);
   const email = JSON.parse(options.body);
   if (email.subject === "New Connectifi teacher feedback") feedbackEmails.push(email);
+  if (email.subject === "Connectifi report") reportEmails.push(email);
   return Promise.resolve(new Response('{"id":"local-fixture"}', { status: 200 }));
 };
 const context = vm.createContext({ require, __dirname: root, Buffer, URL, AbortSignal, AbortController, setTimeout, clearTimeout, setInterval, clearInterval, console, fetch: fixtureFetch, process: { env: { INNER_LOCALHOST_MODE: "true", INNER_DATA_DIR: directory, INNER_RESEND_API_KEY: "fixture-only", INNER_FEEDBACK_COORDINATOR_EMAILS: "coordinator@example.test" }, pid: process.pid } });
@@ -526,4 +528,44 @@ test("teacher feedback defaults to anonymous and named feedback reaches only its
     assert.match(email.text, /\/feedback/);
     assert.doesNotMatch(email.text + email.html, /reviewer-[ab]|worked examples|demonstration made sense|Review of the new assignment/);
   }
+});
+
+test("teachers manage only their rooms and feedback requires room membership", async () => {
+  const rooms = JSON.parse(await readFile(app.FILES.rooms, "utf8"));
+  const room = { id: "feedback-workshop", name: "Workshop", private: true, allowedUsers: ["alice"], moderators: ["teacher"] };
+  await writeFile(app.FILES.rooms, JSON.stringify([...rooms, room]));
+  const teacher = (await call("teacher", "/api/academics")).data;
+  assert.ok(teacher.assignmentControls.rooms.some(entry => entry.id === room.id));
+  const assignment = { room: room.id, subject: "Workshop skills", teacher: "teacher" };
+  assert.equal((await call("teacher", "/api/academics/assignment", { ...assignment, room: "academic-class-9b" })).status, 403);
+  assert.equal((await call("alice", "/api/academics/assignment", assignment)).status, 403);
+  assert.equal((await call("teacher", "/api/academics/assignment", assignment)).status, 200);
+  const alice = (await call("alice", "/api/academics")).data.student;
+  const selection = alice.teachers.find(entry => entry.room === room.id);
+  assert.ok(selection);
+  assert.equal((await call("bob", "/api/academics")).data.student.teachers.some(entry => entry.id === selection.id), false);
+  assert.equal((await call("bob", "/api/academics/feedback", { assignment: selection.id, rating: 5 })).status, 400);
+  await writeFile(app.FILES.rooms, JSON.stringify([...rooms, { ...room, allowedUsers: [] }]));
+  assert.equal((await call("alice", "/api/academics/feedback", { assignment: selection.id, rating: 5 })).status, 400);
+});
+
+test("filed reports send to the configured inbox and a separate owner alert", async () => {
+  const settings = JSON.parse(await readFile(app.FILES.settings, "utf8"));
+  await writeFile(app.FILES.settings, JSON.stringify({ ...settings, emailRoutes: { reports: ["report@example.test"] } }));
+  const messages = JSON.parse(await readFile(app.FILES.messages, "utf8").catch(() => "[]"));
+  const target = { id: "report-workspace-sample", roomId: "room-a", user: "teacher", text: "Fixture report message" };
+  await writeFile(app.FILES.messages, JSON.stringify([...messages, target]));
+  const draft = { targetType: "message", targetId: target.id, reason: "Fixture reason" };
+  assert.equal((await call("bob", "/api/reports", draft)).status, 404);
+  const created = await call("alice", "/api/reports", draft);
+  assert.equal(created.status, 201);
+  assert.equal(created.data.report.targetSenderContact, null);
+  for (let attempt = 0; attempt < 50 && reportEmails.length < 2; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.deepEqual(reportEmails.map(email => email.to), [["dev.s.shah2013@gmail.com"], ["report@example.test"]]);
+  assert.match(reportEmails[0].text, /Report ID:/);
+  assert.doesNotMatch(reportEmails[0].text, /Fixture report message|Fixture reason/);
+  assert.match(reportEmails[1].text, /Fixture reason/);
+  await writeFile(app.FILES.settings, JSON.stringify(settings));
 });

@@ -2867,6 +2867,12 @@ async function routeApi(req, res, requestUrl) {
     const target = targetType === "dm"
       ? dms.find((entry) => entry.id === targetId)
       : messages.find((entry) => entry.id === targetId);
+    if (targetId) {
+      const readable = target && (targetType === "dm"
+        ? await canUserAccessDmId(targetId, user)
+        : (await readJson(FILES.rooms, [])).some(room => room.id === (target.roomId || "main") && canAccessRoom(room, user)));
+      if (!readable) return json(res, 404, { error: "Report target unavailable" });
+    }
     const report = {
       id: crypto.randomUUID(),
       reporter: user.username,
@@ -2884,16 +2890,29 @@ async function routeApi(req, res, requestUrl) {
     const nextReports = pruneReportsForSettings([report, ...reports], settings);
     await writeJson(FILES.reports, nextReports);
     await addModerationLog(user.username, "report:create", `${report.targetType}:${report.targetId}`, report.reason);
-    await notifyAdminEmails("Connectifi report", [
+    const configuredRecipients = recipientsForEmailRoute(settings, "reports");
+    const reportRecipients = (configuredRecipients.length ? configuredRecipients : [sanitizeEmailContacts(settings.emailContacts).reports])
+      .filter(email => email && email.toLowerCase() !== OWNER_CHECKIN_EMAIL);
+    const reportMessage = [
       `${user.username} reported ${report.targetType}:${report.targetId}`,
       `Reporter contact: ${formatContactSnapshot(report.reporterContact)}`,
       `Sender: ${report.targetSender || "unknown"}`,
       `Sender contact: ${formatContactSnapshot(report.targetSenderContact)}`,
       `Message: ${report.targetText || "(not found)"}`,
       `Reason: ${report.reason}`,
-    ].join("\n"), { route: "reports" });
+    ].join("\n");
+    const reportLink = new URL("/moderation", PUBLIC_HOST_FALLBACK).href;
+    const options = { route: "reports" };
+    void (async () => {
+      await sendDirectEmail([OWNER_CHECKIN_EMAIL], "Connectifi report", [
+        "A new report was filed. Sign in to Connectifi to review the details.",
+        `Report ID: ${report.id}`,
+        reportLink,
+      ].join("\n\n"), options).catch(error => console.error("Owner report email:", safeErrorMessage(error)));
+      if (reportRecipients.length) await sendDirectEmail(reportRecipients, "Connectifi report", reportMessage, options);
+    })().catch(error => console.error("Report email:", safeErrorMessage(error)));
     broadcastManagers({ type: "reports:update", reports: safeActiveReports(nextReports, settings) });
-    return json(res, 201, { report });
+    return json(res, 201, { report: canOwn(user) ? report : { ...report, targetSenderContact: null } });
   }
 
   if (req.method === "POST" && pathname === "/api/reports/update") {
@@ -11433,6 +11452,8 @@ async function sendTeacherFeedbackNotification(teacher) {
 
 const academics = academic.createAcademics({
   read: () => readJson(FILES.academics, {}),
+  readRooms: () => readStoredJson(FILES.rooms, []),
+  classRoomGrade, canAccessRoom,
   async write({ revision, ...value }) {
     if (!persistence.ready) return writeLocalJson(FILES.academics, value);
     const data = { ...value, revision: crypto.randomUUID() };
@@ -11451,6 +11472,8 @@ const academics = academic.createAcademics({
   logFeedbackReveal: (user, feedbackId, req) => addSystemLog("academic.feedback.author-revealed", user.username, { feedbackId }, req),
   isStudent: isAcademicStudent, isTeacher: isAcademicTeacher,
   notifyFeedback: sendTeacherFeedbackNotification,
+  logAssignment: (user, body, req) => addSystemLog("academic.assignment.updated", user.username,
+    { room: String(body.room).slice(0, 100), subject: String(body.subject).slice(0, 60), teacher: String(body.teacher || "").slice(0, 32) }, req),
   changed: async () => broadcastRoomsUpdate(await readJson(FILES.rooms, [])),
 });
 

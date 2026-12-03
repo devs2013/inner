@@ -97,26 +97,12 @@
     }
   }
 
-  function renderAdmin(view, body) {
-    const gradeOptions = [6, 7, 8].map(grade => [grade, "Grade " + grade]);
-    const grades = () => select("grade", gradeOptions);
-    const count = input("batches", 2);
-    count.type = "number";
-    count.min = 0;
-    count.max = 20;
-    const rooms = view.sections.map(section => ["academic-class-" + section.toLowerCase(), "Class " + section])
-      .concat(view.languageRooms.map(room => [room.id, room.name]));
+  function renderAssignments(view, body) {
+    const rooms = view.rooms.map(room => [room.id, room.name]);
     const teacher = select("teacher", [["", "Remove assignment"], ...view.teachers.map(username => [username, username])], "Choose a teacher");
     teacher.options[1].value = "remove";
-    body.append(form("language", "Language batches", [
-      label("Grade", grades()), label("Language", input("language", 40)), label("Number of batches", count),
-      make("p", "Enter zero to close a language with no active students or teacher assignments."),
-    ], "Save batches"));
-    const languages = make("ul");
-    view.languages.forEach(entry => languages.append(make("li", "Grade " + entry.grade + " · " + entry.language + " · " + entry.batches + " batches")));
-    if (languages.children.length) body.append(languages);
     body.append(form("assignment", "Assign a teacher", [
-      label("Class or batch", select("room", rooms, "Choose a class or batch")),
+      label("Room", select("room", rooms, "Choose a room")),
       label("Subject", input("subject", 60)), label("Teacher", teacher),
     ], "Save assignment", data => ({ ...Object.fromEntries(data), teacher: data.get("teacher") === "remove" ? "" : data.get("teacher") })));
     if (view.assignments.length) {
@@ -124,6 +110,23 @@
       view.assignments.forEach(entry => list.append(make("li", (rooms.find(([id]) => id === entry.room)?.[1] || "Class") + " · " + entry.subject + " · " + entry.teacher)));
       body.append(list);
     }
+  }
+
+  function renderAdmin(view, body) {
+    const gradeOptions = [6, 7, 8].map(grade => [grade, "Grade " + grade]);
+    const grades = () => select("grade", gradeOptions);
+    const count = input("batches", 2);
+    count.type = "number";
+    count.min = 0;
+    count.max = 20;
+    body.append(form("language", "Language batches", [
+      label("Grade", grades()), label("Language", input("language", 40)), label("Number of batches", count),
+      make("p", "Enter zero to close a language with no active students or teacher assignments."),
+    ], "Save batches"));
+    const languages = make("ul");
+    view.languages.forEach(entry => languages.append(make("li", "Grade " + entry.grade + " · " + entry.language + " · " + entry.batches + " batches")));
+    if (languages.children.length) body.append(languages);
+    renderAssignments(view, body);
     body.append(form("reset", "Reset a student’s language choices", [
       label("Grade", grades()), label("Student username", input("student", 32)),
     ], "Reset choices"));
@@ -217,6 +220,7 @@
         data.staff.forEach(entry => list.append(make("li", entry.roomName + " · " + entry.subject)));
         if (list.children.length) body.append(list);
         else body.append(make("p", "No class or language assignments yet."));
+        if (data.assignmentControls) renderAssignments(data.assignmentControls, body);
       }
       root.hidden = !body.children.length;
       notice.textContent = message;
